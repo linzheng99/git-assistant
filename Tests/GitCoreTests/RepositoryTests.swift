@@ -80,3 +80,68 @@ extension RepositoryTests {
         XCTAssertEqual(state.changes.first { $0.path == "new\nline" }?.code, "??")
     }
 }
+
+extension RepositoryTests {
+    func commit(_ title: String, at date: String? = nil, email: String? = nil) throws {
+        try git("add", "-A")
+        try git("commit", "--allow-empty", "-qm", title, at: date, email: email)
+    }
+
+    func testBranchPreviewReadsOnlySelectedBranchAndRespectsAuthor() throws {
+        try commit("chore: 基础提交")
+        try git("switch", "-qc", "feature/order")
+        try commit("feat(order)!: 订单列表")
+        try commit("fix: 同事的提交", email: "not-me@example.test")
+        try git("switch", "-q", "develop")
+        try git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        try git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")
+        let repo = try Repository.open(project)
+        let list = try repo.branches()
+        XCTAssertEqual(list.map(\.name), ["develop", "feature/order", "origin/develop"])
+        XCTAssertTrue(list[2].remote)
+        let mine = try repo.email()
+        XCTAssertEqual(mine, "me@example.test")
+        let original = try repo.status()
+        let preview = try repo.history(oid: list[1].oid, email: mine, limit: 1)
+        XCTAssertEqual(preview.records.map(\.title), ["订单列表"])
+        XCTAssertEqual(preview.records.first?.kind, "feat")
+        XCTAssertTrue(preview.hasMore)
+        let next = try repo.history(oid: list[1].oid, email: mine, offset: 1, limit: 1)
+        XCTAssertEqual(next.records.map(\.title), ["基础提交"])
+        XCTAssertFalse(next.hasMore)
+        let everyone = try repo.history(oid: list[1].oid, email: nil)
+        XCTAssertEqual(everyone.records.count, 3)
+        XCTAssertEqual(everyone.records.first?.author, "Test User")
+        XCTAssertEqual(try repo.status(), original)
+        XCTAssertEqual(try repo.history(oid: original.oid, email: nil).records.count, 1)
+    }
+}
+
+extension RepositoryTests {
+    func branchPair() throws -> (Repository, Branch) {
+        try write("受保护.txt", "base")
+        try write("untouched.txt", "base")
+        try commit("initial")
+        try git("switch", "-qc", "feature/order")
+        try write("受保护.txt", "target")
+        try write("new target.txt")
+        try commit("feat: 订单")
+        try git("switch", "-q", "develop")
+        let repo = try Repository.open(project)
+        return (repo, try XCTUnwrap(repo.branches().first { $0.name == "feature/order" }))
+    }
+}
+
+extension RepositoryTests {
+    func testProjectSnapshotKeepsTheWorkingBranchWhilePreviewingAndRejectsNestedReplacement() throws {
+        let (repo, target) = try branchPair()
+        let view = try ProjectSnapshot.read(path: repo.root.path)
+        XCTAssertEqual(view.state.branch, "develop")
+        XCTAssertEqual(view.revision(preview: target.ref), target.oid)
+        XCTAssertEqual(view.revision(preview: nil), view.state.oid)
+        XCTAssertNil(view.revision(preview: "refs/heads/missing"))
+        let nested = project.appendingPathComponent("sub")
+        try fm.createDirectory(at: nested, withIntermediateDirectories: true)
+        XCTAssertThrowsError(try ProjectSnapshot.read(path: nested.path))
+    }
+}
