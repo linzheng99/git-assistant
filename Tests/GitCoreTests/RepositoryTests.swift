@@ -204,6 +204,107 @@ extension RepositoryTests {
 }
 
 extension RepositoryTests {
+    private func sampleDay() throws -> DateInterval {
+        let start = try XCTUnwrap(ISO8601DateFormatter().date(from: "2025-09-01T00:00:00Z"))
+        return DateInterval(start: start, duration: 86400)
+    }
+
+    func testLocalRecordsIncludeSharedCommitsOnceAcrossLocalBranches() throws {
+        try commit("shared", at: "2025-09-01T00:00:00Z")
+        try git("switch", "-qc", "feature/order")
+        try commit("feature", at: "2025-09-01T12:00:00Z")
+        try git("switch", "-q", "develop")
+        try commit("develop", at: "2025-09-01T18:00:00Z")
+        let repo = try Repository.open(project)
+        let records = try repo.localRecords(email: nil, in: sampleDay())
+        XCTAssertEqual(records.map(\.title), ["develop", "feature", "shared"])
+        XCTAssertEqual(try repo.status().branch, "develop")
+    }
+
+    func testLocalRecordsIncludeDetachedHeadButExcludeRemoteAndStashRefs() throws {
+        try commit("shared", at: "2025-09-01T00:00:00Z")
+        try git("switch", "-q", "--detach")
+        try commit("remote", at: "2025-09-01T01:00:00Z")
+        try git("update-ref", "refs/remotes/origin/topic", "HEAD")
+        try commit("stash", at: "2025-09-01T02:00:00Z")
+        try git("update-ref", "refs/stash", "HEAD")
+        try git("switch", "-q", "--detach", "develop")
+        try commit("local", at: "2025-09-01T03:00:00Z")
+        let repo = try Repository.open(project)
+        XCTAssertEqual(try repo.localRecords(email: nil, in: sampleDay()).map(\.title), ["local", "shared"])
+    }
+
+    func testLocalRecordsOnUnbornBranchIncludeOnlyExistingLocalBranches() throws {
+        let repo = try Repository.open(project)
+        let day = try sampleDay()
+        XCTAssertTrue(try repo.localRecords(email: nil, in: day).isEmpty)
+        try commit("develop", at: "2025-09-01T00:00:00Z")
+        try git("switch", "-q", "--orphan", "empty")
+        XCTAssertEqual(try repo.localRecords(email: nil, in: day).map(\.title), ["develop"])
+        XCTAssertThrowsError(try repo.records(oid: "--branches", email: nil, in: day))
+    }
+
+    func testCalendarStatisticsAndDrillDownUseSameAuthorAndLocalPeriod() throws {
+        // The previous Sunday belongs to a different week and month.
+        try commit("chore: previous", at: "2025-08-31T23:59:59+0800")
+        try commit("fix: midnight", at: "2025-09-01T00:00:00+0800")
+        try commit("feat: 周日", at: "2025-09-07T20:11:00+0800")
+        try commit("docs: 其他作者", at: "2025-09-07T20:30:00+0800", email: "another@example.test")
+        try commit("perf: 下周", at: "2025-09-08T00:00:00+0800")
+        let repo = try Repository.open(project)
+        let rev = try repo.status().oid
+        let mine = try repo.email()
+        let stats = try repo.activity(oid: rev, email: mine)
+        let date = try XCTUnwrap(ISO8601DateFormatter().date(from: "2025-09-07T15:00:00Z"))
+        let cal = LocalDates(timeZone: try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai")))
+        let summary = stats.overview(on: date, dates: cal)
+        XCTAssertEqual(summary.map(\.total), [1, 2, 3])
+        XCTAssertEqual(summary[1].counts, [1,0,0,0,0,0,1])
+        XCTAssertEqual(summary[2].counts.count, 30)
+        XCTAssertEqual(summary[2].activeDays, 3)
+        let day = cal.interval(.day, at: date)
+        XCTAssertEqual(try repo.records(oid: rev, email: mine, in: day).map(\.title), ["周日"])
+        XCTAssertEqual(try repo.records(oid: rev, email: nil, in: day).count, 2)
+        let week = cal.interval(.week, at: date)
+        let month = cal.interval(.month, at: date)
+        XCTAssertEqual(try repo.records(oid: rev, email: mine, in: week).map(\.title), ["周日", "midnight"])
+        XCTAssertEqual(try repo.records(oid: rev, email: mine, in: month).map(\.title), ["下周", "周日", "midnight"])
+        let custom = try XCTUnwrap(cal.interval(from: week.start, through: date))
+        XCTAssertEqual(custom, week)
+        XCTAssertEqual(try repo.localRecords(email: mine, in: custom).map(\.title), ["周日", "midnight"])
+        XCTAssertEqual(try repo.localRecords(email: nil, in: custom).map(\.title), ["其他作者", "周日", "midnight"])
+        XCTAssertEqual(try repo.records(oid: rev, email: nil, in: custom).map(\.title), ["其他作者", "周日", "midnight"])
+        let early = try XCTUnwrap(cal.interval(from: Date(timeIntervalSince1970: -86400), through: date))
+        XCTAssertEqual(try repo.records(oid: rev, email: mine, in: early).count, 3)
+        let all = try repo.activity(oid: rev, email: nil)
+        XCTAssertEqual(all.overview(on: date, dates: cal).map(\.total), [2,3,4])
+    }
+
+    func testCustomDatesIncludeBothLocalDaysAcrossDSTAndYearBoundaries() throws {
+        let dates = LocalDates(timeZone: try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles")))
+        let iso = ISO8601DateFormatter()
+        let first = try XCTUnwrap(iso.date(from: "2024-03-10T07:59:59Z"))
+        let last = try XCTUnwrap(iso.date(from: "2024-03-10T13:00:00Z"))
+        XCTAssertEqual(dates.interval(from: first, through: last)?.duration, 47 * 3600)
+        XCTAssertEqual(dates.interval(from: last, through: last), dates.interval(.day, at: last))
+        XCTAssertNil(dates.interval(from: last, through: first))
+        let newYear = try XCTUnwrap(iso.date(from: "2025-01-01T12:00:00Z"))
+        XCTAssertEqual(dates.interval(from: newYear.addingTimeInterval(-86400), through: newYear)?.duration, 48 * 3600)
+    }
+
+    func testCalendarIncludesYearBoundariesLeapDaysAndDaylightSavings() throws {
+        let dates = LocalDates(timeZone: try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles")))
+        let iso = ISO8601DateFormatter()
+        let march = try XCTUnwrap(iso.date(from: "2024-03-10T13:00:00Z"))
+        let leap = try XCTUnwrap(iso.date(from: "2024-02-29T13:00:00Z"))
+        let newYear = try XCTUnwrap(iso.date(from: "2025-01-01T12:00:00Z"))
+        XCTAssertEqual(dates.interval(.day, at: march).duration, 23 * 3600)
+        XCTAssertEqual(dates.days(.month, at: leap).count, 29)
+        XCTAssertEqual(dates.days(.week, at: newYear).map { dates.calendar.component(.day, from: $0) }, [30,31,1,2,3,4,5])
+    }
+}
+
+extension RepositoryTests {
     func testProjectSnapshotKeepsTheWorkingBranchWhilePreviewingAndRejectsNestedReplacement() throws {
         let (repo, target) = try branchPair()
         let view = try ProjectSnapshot.read(path: repo.root.path)
