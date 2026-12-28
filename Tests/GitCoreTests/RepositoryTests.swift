@@ -305,6 +305,49 @@ extension RepositoryTests {
 }
 
 extension RepositoryTests {
+    func testLegacyLibraryKeepsEditorAndPersistsIndependentTerminalChoice() throws {
+        let file = root.appendingPathComponent("Projects.json")
+        let legacy = #"{"paths":["/work/repo"],"selected":"/work/repo","mineOnly":false,"editor":"/Applications/Visual Studio Code.app"}"#
+        try Data(legacy.utf8).write(to: file)
+        var library = try Library.load(from: file)
+        XCTAssertNil(library.terminal)
+        library.terminal = "/Applications/iTerm.app"
+        try library.save(to: file)
+
+        var restored = try Library.load(from: file)
+        XCTAssertEqual(restored.terminal, "/Applications/iTerm.app")
+        XCTAssertEqual(restored.editor, "/Applications/Visual Studio Code.app")
+        XCTAssertEqual(restored.selected, "/work/repo")
+        XCTAssertFalse(restored.mineOnly)
+        restored.editor = "/Applications/Xcode.app"
+        try restored.save(to: file)
+        XCTAssertEqual(try Library.load(from: file).terminal, "/Applications/iTerm.app")
+    }
+
+    func testLibraryPersistsSelectionDeduplicatesAndOnlyRemovesTheBookmark() throws {
+        let file = root.appendingPathComponent("preferences/Projects.json")
+        var library = try Library.load(from: file)
+        let repo = try Repository.open(project)
+        library.add(repo)
+        library.add(repo)
+        library.mineOnly = false
+        library.editor = "/Applications/Visual Studio Code.app"
+        try library.save(to: file)
+        var restored = try Library.load(from: file)
+        XCTAssertEqual(restored.paths, [repo.root.path])
+        XCTAssertEqual(restored.selected, repo.root.path)
+        XCTAssertEqual(restored.editor, library.editor)
+        XCTAssertFalse(restored.mineOnly)
+        restored.remove(repo.root.path)
+        XCTAssertTrue(restored.paths.isEmpty)
+        XCTAssertNil(restored.selected)
+        XCTAssertTrue(fm.fileExists(atPath: project.appendingPathComponent(".git").path))
+        try Data("broken json".utf8).write(to: file)
+        XCTAssertThrowsError(try Library.load(from: file))
+    }
+}
+
+extension RepositoryTests {
     func testProjectSnapshotKeepsTheWorkingBranchWhilePreviewingAndRejectsNestedReplacement() throws {
         let (repo, target) = try branchPair()
         let view = try ProjectSnapshot.read(path: repo.root.path)
