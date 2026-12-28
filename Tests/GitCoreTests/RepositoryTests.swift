@@ -359,4 +359,19 @@ extension RepositoryTests {
         try fm.createDirectory(at: nested, withIntermediateDirectories: true)
         XCTAssertThrowsError(try ProjectSnapshot.read(path: nested.path))
     }
+
+    func testGroupedExportLabelsSubsetInTitleAndFilename() throws {
+        try commit("更新页面", at: "2026-01-02T10:00:00+0800")
+        let repo = try Repository.open(project)
+        let records = try repo.history(oid: repo.status().oid, email: nil).records
+        let groups = [ProjectCommits(path: repo.root.path, name: repo.name, email: nil, records: records)]
+        let dates = LocalDates(timeZone: try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai")))
+        let month = dates.interval(.month, at: try XCTUnwrap(records.first?.date))
+        let subset = CommitExport(projects: groups, mineOnly: false, interval: month, dates: dates, isSubset: true)
+        let all = CommitExport(projects: groups, mineOnly: false, interval: month, dates: dates)
+        XCTAssertEqual(subset.filename, "所选项目_2026-01-01_2026-01-31.txt")
+        XCTAssertTrue(subset.text().hasPrefix("所选项目 · 提交记录\n"))
+        XCTAssertEqual(all.filename, "全部项目_2026-01-01_2026-01-31.txt")
+        XCTAssertEqual(subset.text(), all.text().replacingOccurrences(of: "全部项目", with: "所选项目"))
+    }
 }
