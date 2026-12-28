@@ -1,0 +1,11 @@
+.build/
+.swiftpm/
+.DS_Store
+dist/
+*.xcuserstate
+xcuserdata/
+
+# Local drafts, verification logs and legacy font assets
+/Docs/Design/
+/Docs/*.log
+/Resources/Fonts/
