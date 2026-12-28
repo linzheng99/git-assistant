@@ -4,9 +4,10 @@ import PackageDescription
 let package = Package(
     name: "GitAssistant",
     platforms: [.macOS(.v13)],
+    products: [.executable(name: "GitAssistant", targets: ["GitAssistant"])],
     targets: [
         .target(name: "GitCore"),
-        .target(name: "GitAssistant", dependencies: ["GitCore"]),
+        .executableTarget(name: "GitAssistant", dependencies: ["GitCore"]),
         .testTarget(name: "GitCoreTests", dependencies: ["GitCore"])
     ]
 )
