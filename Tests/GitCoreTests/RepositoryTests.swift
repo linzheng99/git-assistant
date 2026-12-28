@@ -130,6 +130,77 @@ extension RepositoryTests {
         let repo = try Repository.open(project)
         return (repo, try XCTUnwrap(repo.branches().first { $0.name == "feature/order" }))
     }
+
+    func testSwitchRequiresConfirmationAndRetainsUnrelatedChanges() throws {
+        let (repo, branch) = try branchPair()
+        try write("untouched.txt", "local edit")
+        try write("本地未跟踪")
+        let plan = try repo.planSwitch(to: branch)
+        XCTAssertEqual(plan.state.changes.count, 2)
+        XCTAssertThrowsError(try repo.apply(plan, confirmed: false))
+        XCTAssertEqual(try repo.status().branch, "develop")
+        try repo.apply(plan, confirmed: true)
+        let state = try repo.status()
+        XCTAssertEqual(state.branch, "feature/order")
+        XCTAssertEqual(state.changes.count, 2)
+        XCTAssertEqual(try String(contentsOf: project.appendingPathComponent("untouched.txt")), "local edit")
+        XCTAssertEqual(try String(contentsOf: project.appendingPathComponent("受保护.txt")), "target")
+    }
+
+    func testSwitchReportsOverlappingTrackedAndUntrackedPathsWithoutChangingFiles() throws {
+        let (repo, branch) = try branchPair()
+        try write("受保护.txt", "working version")
+        try write("new target.txt", "my version")
+        let before = try repo.status()
+        XCTAssertThrowsError(try repo.planSwitch(to: branch)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("受保护.txt"))
+            XCTAssertTrue(error.localizedDescription.contains("new target.txt"))
+        }
+        XCTAssertEqual(try repo.status(), before)
+        XCTAssertEqual(try String(contentsOf: project.appendingPathComponent("new target.txt")), "my version")
+    }
+}
+
+extension RepositoryTests {
+    func testRemoteTrackingCreationNeedsConfirmationAndNeverResetsLocalBranch() throws {
+        let (repo, branch) = try branchPair()
+        try git("remote", "add", "origin", root.appendingPathComponent("offline.git").path)
+        try git("update-ref", "refs/remotes/origin/team/qa", branch.oid)
+        let remote = try XCTUnwrap(repo.branches().first { $0.remote })
+        let plan = try repo.planSwitch(to: remote)
+        XCTAssertTrue(plan.requiresConfirmation)
+        XCTAssertThrowsError(try repo.apply(plan, confirmed: false))
+        try repo.apply(plan, confirmed: true)
+        XCTAssertEqual(try repo.status().branch, "team/qa")
+        XCTAssertEqual(try git("rev-parse", "--abbrev-ref", "@{u}"), "origin/team/qa")
+        try git("switch", "-q", "develop")
+        XCTAssertThrowsError(try repo.planSwitch(to: remote))
+        XCTAssertEqual(try repo.status().branch, "develop")
+    }
+
+    func testIgnoredFileIsNotOverwrittenAndStalePlansAreRejected() throws {
+        let (repo, branch) = try branchPair()
+        let plan = try repo.planSwitch(to: branch)
+        try write("other.txt", "a local change since preview")
+        XCTAssertThrowsError(try repo.apply(plan, confirmed: true))
+        try write(".git/info/exclude", "new target.txt\n")
+        try write("new target.txt", "ignored")
+        let updated = try repo.planSwitch(to: branch)
+        XCTAssertEqual(updated.state.changes.map(\.path), ["other.txt"])
+        XCTAssertThrowsError(try repo.apply(updated, confirmed: true))
+        XCTAssertEqual(try String(contentsOf: project.appendingPathComponent("new target.txt")), "ignored")
+        XCTAssertEqual(try repo.status().branch, "develop")
+    }
+
+    func testCleanSwitchSkipsPostCheckoutHook() throws {
+        let (repo, branch) = try branchPair()
+        try write(".git/hooks/post-checkout", "#!/bin/sh\ntouch hook-ran\n")
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: project.appendingPathComponent(".git/hooks/post-checkout").path)
+        let plan = try repo.planSwitch(to: branch)
+        try repo.apply(plan, confirmed: false)
+        XCTAssertFalse(fm.fileExists(atPath: project.appendingPathComponent("hook-ran").path))
+        XCTAssertEqual(try repo.status().branch, branch.name)
+    }
 }
 
 extension RepositoryTests {
