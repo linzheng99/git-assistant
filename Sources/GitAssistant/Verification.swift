@@ -1,0 +1,749 @@
+#if GA_VERIFY
+import AppKit
+import GitCore
+import ServiceManagement
+
+/// A separate debug-only application. All writes are confined to disposable fixtures.
+@MainActor
+enum Verification {
+    struct Fixture: Decodable {
+        let paths: [String]
+        let overview: [Int]
+        let total: Int
+    }
+    static let root: URL = {
+        guard let path = ProcessInfo.processInfo.environment["GA_TEST_ROOT"], path.hasPrefix("/") else {
+            fputs("Run Scripts/verify-ui.sh to prepare disposable repositories.\n", stderr)
+            exit(2)
+        }
+        let root = URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath()
+        guard FileManager.default.fileExists(atPath:root.appendingPathComponent("fixture.json").path),
+              !FileManager.default.fileExists(atPath:root.appendingPathComponent("settings.json").path) else {
+            fputs("Expected fresh UI fixtures.\n", stderr)
+            exit(2)
+        }
+        return root
+    }()
+    static var file: URL { root.appendingPathComponent("settings.json") }
+    static func require(_ ok: Bool, _ message: String) {
+        if !ok { fail(message) }
+        print("PASS",message)
+        fflush(stdout)
+    }
+    static func fail(_ message:String) -> Never {
+        fputs("FAIL \(message)\n", stderr)
+        exit(1)
+    }
+    static func delay(_ ms: Int = 260) async {
+        try? await Task.sleep(nanoseconds:UInt64(ms) * 1_000_000)
+    }
+    static func until(_ message: String, _ predicate: () -> Bool) async {
+        for _ in 0..<240 {
+            if predicate() { require(true,message); return }
+            await delay(50)
+        }
+        fail("Timed out: \(message)")
+    }
+    static func preview(_ main:MainWindow) async -> ExportPreview {
+        main.dash.export.performClick(nil)
+        await until("Prepare TXT preview") { (main.dialog as? ExportPreview)?.confirm.isEnabled == true }
+        guard let view = main.dialog as? ExportPreview else { fail("Missing TXT preview") }
+        return view
+    }
+    static func capture(_ window:NSWindow, view content:NSView? = nil) -> NSBitmapImageRep {
+        guard let view = content ?? window.contentView?.superview ?? window.contentView else { fail("No visible content") }
+        view.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        guard let rep = view.bitmapImageRepForCachingDisplay(in:view.bounds) else { fail("Bitmap creation failed") }
+        view.cacheDisplay(in:view.bounds, to:rep)
+        return rep
+    }
+    static func shot(_ main:MainWindow, _ name:String) async throws {
+        await delay()
+        let target = root.appendingPathComponent("Preview/\(name).png")
+        try autoreleasepool {
+            let rep = capture(main.window)
+            let pop = main.popover?.contentViewController?.view
+            if let extra = pop?.window ?? main.window.attachedSheet {
+                let content = pop?.window == nil ? nil : pop
+                let part = capture(extra,view:content)
+                let rect = content.map { extra.convertToScreen($0.convert($0.bounds,to:nil)) } ?? extra.frame
+                let offset = rect.offsetBy(dx:-main.window.frame.minX,dy:-main.window.frame.minY)
+                NSGraphicsContext.saveGraphicsState()
+                guard let context = NSGraphicsContext(bitmapImageRep:rep) else { fail("No bitmap context") }
+                NSGraphicsContext.current = context
+                // Both the cached images and this drawing context already use window points.
+                let outline = NSBezierPath(roundedRect:offset,xRadius:14,yRadius:14)
+                NSGraphicsContext.saveGraphicsState()
+                let shadow = NSShadow()
+                shadow.shadowOffset = NSSize(width:0,height:-5)
+                shadow.shadowBlurRadius = 15
+                shadow.shadowColor = .black.withAlphaComponent(0.5)
+                shadow.set()
+                Ink.panel.setFill()
+                outline.fill()
+                NSGraphicsContext.restoreGraphicsState()
+                outline.addClip()
+                part.draw(in:offset)
+                Ink.border.setStroke()
+                outline.lineWidth = 1.5
+                outline.stroke()
+                NSGraphicsContext.restoreGraphicsState()
+                print("Window placement",extra.frame, offset)
+            }
+            guard let png = rep.representation(using:.png,properties:[:]) else { fail("PNG encoding failed") }
+            try png.write(to:target,options:.atomic)
+            print("VIEW",name,rep.pixelsWide,rep.pixelsHigh)
+            fflush(stdout)
+        }
+    }
+    static func branches(_ main:MainWindow, select name:String) async -> Branches {
+        main.dash.branch.performClick(nil)
+        await delay(360)
+        guard let list = main.popover?.contentViewController?.view as? Branches, list.window != nil else {
+            fail("Branch popover was not presented")
+        }
+        list.select(ref:"refs/heads/"+name)
+        require(list.selection?.name == name && list.checkout.isEnabled, "Selected " + name)
+        return list
+    }
+    static func run(_ main:MainWindow) async {
+        do { try await exercise(main) }
+        catch { fail(error.localizedDescription) }
+        main.monitor.stop()
+        print("UI checks passed")
+        fflush(stdout)
+        exit(0)
+    }
+    private static var loginStatus = SMAppService.Status.notRegistered
+    private static var openedSettings = false
+    private static var failLoginUpdate = false
+    static let loginItem = LoginItem(status:{ loginStatus }, setEnabled:{ enabled in
+        if failLoginUpdate {
+            if enabled { loginStatus = .requiresApproval }
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        loginStatus = enabled ? .enabled : .notRegistered
+    }, openSettings:{ openedSettings = true })
+
+    static func checkSettings(_ main:MainWindow) async throws {
+        guard let menu = NSApp.mainMenu?.items.first?.submenu,
+              let item = menu.items.first(where: { $0.keyEquivalent == "," }) else {
+            fail("Missing settings menu command")
+        }
+        menu.update()
+        require(item.isEnabled && item.keyEquivalentModifierMask == [.command], "Settings available without a project")
+        menu.performActionForItem(at:menu.index(of:item))
+        await delay(360)
+        guard let view = main.dialog as? SettingsView else {
+            fail("Missing launch at login switch")
+        }
+        require(view.toggle.isEnabled && view.toggle.state == .off && loginStatus == .notRegistered,
+                "Launch at login starts off for an unregistered app")
+        require(view.done.nextKeyView === view.toggle && view.toggle.nextKeyView === view.manage,
+                "Settings keyboard navigation stays in the dialog")
+        view.toggle.performClick(nil)
+        require(loginStatus == .enabled && view.toggle.state == .on, "Enable launch at login")
+        try await shot(main,"13-Settings")
+        let center = view.convert(view.bounds, to: main.window.contentView)
+        require(abs(center.midX - main.window.contentView!.bounds.midX) < 1 &&
+                abs(center.midY - main.window.contentView!.bounds.midY) < 1, "Settings centered over the workspace")
+        view.done.performClick(nil)
+        require(main.dialog == nil, "Done closes settings")
+        await delay()
+        main.sidebar.settings.performClick(nil)
+        await delay(360)
+        guard let reopened = main.dialog as? SettingsView else {
+            fail("Missing settings popover from sidebar")
+        }
+        require(reopened.toggle.state == .on, "Sidebar settings reflect the registered login item")
+        reopened.toggle.performClick(nil)
+        require(loginStatus == .notRegistered && reopened.toggle.state == .off, "Disable launch at login")
+        loginStatus = .notFound
+        main.activation(true)
+        require(!reopened.toggle.isEnabled && reopened.detail.stringValue.contains("应用程序"),
+                "Unavailable login item shows installation guidance")
+        loginStatus = .notRegistered
+        main.activation(true)
+        failLoginUpdate = true
+        reopened.toggle.performClick(nil)
+        require(main.alert == nil && main.dialog != nil && !reopened.toggle.isEnabled && reopened.toggle.state == .off &&
+                reopened.detail.stringValue.contains("允许"),
+                "Pending approval explains why launch is off")
+        reopened.manage.performClick(nil)
+        require(openedSettings && loginStatus == .requiresApproval, "Open Login Items without registering again")
+        loginStatus = .enabled
+        main.activation(true)
+        require(reopened.toggle.isEnabled && reopened.toggle.state == .on,
+                "Refresh after approval in System Settings")
+        reopened.toggle.performClick(nil)
+        require(main.alert != nil && reopened.toggle.state == .on && loginStatus == .enabled,
+                "Failed removal restores the system state and reports the error")
+        main.alert?.buttons.first?.performClick(nil)
+        await until("Dismiss login item error") { main.alert == nil && main.window.attachedSheet == nil }
+    }
+    static func checkStatusItem(_ main:MainWindow) async {
+        guard let delegate = NSApp.delegate as? AssistantDelegate, let item = delegate.statusItem,
+              let button = item.button else { fail("Missing menu bar item") }
+        let menu = delegate.statusMenu
+        require(button.image?.isTemplate == true && item.menu == nil && menu.items.map(\.title) == [
+            "显示 Git Assistant", "设置…", "", "退出 Git Assistant"
+        ], "Squirrel status button and secondary menu")
+        main.window.performClose(nil)
+        await until("Close window while app stays available") { !main.window.isVisible }
+        button.performClick(nil)
+        await until("Click squirrel to reopen window") { main.window.isVisible && NSApp.isActive }
+        button.performClick(nil)
+        await until("Click squirrel again to hide client") { NSApp.isHidden }
+        button.performClick(nil)
+        await until("Click squirrel to restore hidden client") { main.window.isVisible && !NSApp.isHidden && NSApp.isActive }
+        main.window.performClose(nil)
+        menu.update()
+        menu.performActionForItem(at:1)
+        await until("Open settings from menu bar after closing") {
+            main.window.isVisible && main.dialog is SettingsView
+        }
+        main.window.cancelOperation(nil)
+        require(main.dialog == nil, "Escape dismisses settings")
+    }
+
+    static func checkRange(_ main:MainWindow, _ spec:Fixture) async throws {
+        let model = main.model, dash = main.dash
+        let cal = model.dates.calendar
+        let today = cal.startOfDay(for:Date())
+        func ago(_ n:Int) -> Date { cal.date(byAdding:.day,value:-n,to:today)! }
+        func edit(_ button:ActionButton) async -> RangePicker {
+            button.performClick(nil)
+            await delay(340)
+            guard let picker = main.dialog as? RangePicker else { fail("Missing range picker") }
+            return picker
+        }
+        require(dash.picker.segments.count == 4,"Custom date segment")
+        let picker = await edit(dash.picker.segments[3])
+        require(picker.confirm.nextKeyView === picker.start && picker.start.nextKeyView === picker.end,
+                "Date fields share a closed keyboard loop")
+        picker.last7.performClick(nil)
+        require(cal.isDate(picker.start.dateValue, inSameDayAs:ago(6)) && cal.isDateInToday(picker.end.dateValue), "Last seven days")
+        picker.last30.performClick(nil)
+        require(cal.isDate(picker.start.dateValue, inSameDayAs:ago(29)) && cal.isDateInToday(picker.end.dateValue), "Last thirty days")
+        picker.start.dateValue = today
+        picker.end.dateValue = ago(1)
+        picker.confirm.performClick(nil)
+        require(main.dialog != nil && picker.detail.stringValue.contains("不能晚于"),"Reject reversed dates")
+        picker.start.dateValue = ago(28)
+        picker.end.dateValue = today
+        picker.end.sendAction(picker.end.action,to:picker.end.target)
+        require(picker.detail.stringValue == "共 29 天","Inclusive day count")
+        try await shot(main,"14-RangePicker")
+        picker.confirm.performClick(nil)
+        await until("Custom interval retrieves full results") {
+            model.rangeRecords.count == spec.total && !model.rangeLoading && dash.export.isEnabled
+        }
+        require(model.statsInterval.start == ago(28) && model.statsInterval.end == ago(-1) &&
+                model.history.count == 80 && dash.charts.days.isEmpty && !dash.picker.next.isHidden && !dash.picker.next.isEnabled,
+                "Custom range includes endpoints beyond history pagination")
+        try await shot(main,"15-Custom")
+        dash.picker.previous.performClick(nil)
+        await until("Previous custom interval has the same length") {
+            !model.rangeLoading && model.statsInterval.start == ago(57) && model.statsInterval.end == ago(28)
+        }
+        dash.picker.next.performClick(nil)
+        await until("Next custom interval restores the original results") {
+            !model.rangeLoading && model.rangeRecords.count == spec.total && dash.export.isEnabled
+        }
+        let scroll = dash.timeline.scroll, clip = scroll.contentView
+        clip.scroll(to:NSPoint(x:0,y:max(0,(scroll.documentView?.frame.height ?? 0)-clip.bounds.height)))
+        scroll.reflectScrolledClipView(clip)
+        await until("Last record is visible after scrolling") {
+            dash.timeline.visibleRows[spec.total-1]?.record?.oid == model.rangeRecords.last?.oid
+        }
+        func checkExport(_ count:Int, mine:Bool, filename:String) async throws {
+            let url = root.appendingPathComponent(filename)
+            main.exportDestination = { name in
+                let project = URL(fileURLWithPath:spec.paths[0]).lastPathComponent
+                require(name.hasPrefix(project + "_") && name.hasSuffix(".txt"),"Text report name")
+                return url
+            }
+            let view = await preview(main)
+            view.confirm.performClick(nil)
+            await until("Export \(count) records") { FileManager.default.fileExists(atPath:url.path) }
+            let text = try String(contentsOf:url,encoding:.utf8)
+            require(text == view.text.string,"Saved single project matches TXT preview")
+            let lines = text.split(separator:"\n").dropFirst(7)
+            require(lines.count == count && text.contains("共 \(count) 次提交") &&
+                    text.contains("分支　develop") && text.contains("kai@example.test") != mine &&
+                    zip(lines,model.rangeRecords).allSatisfy { $0.contains($1.oid) },
+                    "Export matches ordered list, branch and author filter")
+        }
+        try await checkExport(spec.total,mine:true,filename:"mine.txt")
+        model.setMine(false)
+        require(!dash.export.isEnabled,"Do not export stale rows during filter change")
+        await until("Custom dates survive author change") { model.rangeRecords.count == spec.total+1 && dash.export.isEnabled }
+        try await checkExport(spec.total+1,mine:false,filename:"all.txt")
+        model.setMine(true)
+        await until("Restore custom filter") { model.rangeRecords.count == spec.total && model.activity != nil && !model.pageLoading }
+        let sameDay = await edit(dash.picker.dateButton)
+        require(sameDay.start.dateValue == ago(28) && sameDay.end.dateValue == today,"Editing retains both dates")
+        sameDay.start.dateValue = ago(1)
+        sameDay.end.dateValue = ago(1)
+        sameDay.confirm.performClick(nil)
+        await until("One-day custom range") { model.rangeRecords.count == 1 && model.statsInterval == model.dates.interval(.day,at:ago(1)) }
+        try await checkExport(1,mine:true,filename:"yesterday.txt")
+        let empty = await edit(dash.picker.segments[3])
+        empty.start.dateValue = ago(60)
+        empty.end.dateValue = ago(59)
+        empty.confirm.performClick(nil)
+        await until("Empty range has no stale rows or export") { model.rangeRecords.isEmpty && !model.rangeLoading && !dash.export.isEnabled }
+        dash.picker.segments[0].performClick(nil)
+        dash.picker.today.performClick(nil)
+        await until("Return to preset period") { !dash.picker.next.isHidden && model.rangeRecords.count == spec.overview[0] }
+    }
+
+    static func checkProjectFilter(_ main:MainWindow) async throws {
+        let model = main.model, dash = main.dash
+        let projects = model.projectGroups, interval = model.statsInterval
+        let included = [projects[1],projects[2]]
+        func openPicker() async -> ProjectPicker {
+            dash.projectFilter.performClick(nil)
+            await delay(320)
+            guard let picker = main.dialog as? ProjectPicker,
+                  picker.window != nil else { fail("Project picker missing") }
+            return picker
+        }
+        let picker = await openPicker()
+        require(picker.search.input.currentEditor() != nil, "Project search receives keyboard focus")
+        require(!dash.projectFilter.isHidden && picker.all.state == .on && picker.rows.count == projects.count &&
+                picker.rows.allSatisfy { $0.state == .on }, "Project filter starts with every project checked")
+        picker.all.performClick(nil)
+        require(picker.rows.allSatisfy { $0.state == .off } && !picker.confirm.isEnabled,
+                "Clear all for a new selection without applying an empty scope")
+        picker.rows[2].performClick(nil)
+        picker.rows[1].performClick(nil)
+        require(picker.all.state == .mixed && picker.confirm.isEnabled && model.projectGroups == projects,
+                "Keep project checks pending until applied")
+        picker.search.replace("merchant")
+        require(picker.rows.filter { !$0.isHidden }.count == 1, "Search filters the project checklist")
+        picker.search.replace("")
+        require(picker.rows[1].state == .on && picker.rows[2].state == .on, "Search preserves project checks")
+        guard let button = (NSApp.delegate as? AssistantDelegate)?.statusItem?.button else { fail("Missing squirrel") }
+        // Clicking the squirrel from another app brings this window forward first.
+        if !NSApp.isActive { button.performClick(nil) }
+        await until("Project picker is in front before hiding") {
+            NSApp.isActive && main.window.isVisible && !NSApp.isHidden && main.dialog === picker
+        }
+        button.performClick(nil)
+        await until("Hide the client with a dialog open") { NSApp.isHidden && !NSApp.isActive }
+        await delay()
+        button.performClick(nil)
+        await until("Restore the client with its open dialog") { main.window.isVisible && NSApp.isActive && !NSApp.isHidden }
+        require(main.dialog === picker && picker.rows.map(\.state) == [.off,.on,.on,.off,.off],
+                "Keep pending project checks when toggling the squirrel")
+        try await shot(main,"18-ProjectPicker")
+        picker.confirm.performClick(nil)
+        require(!dash.export.isEnabled && model.rangeRecords.isEmpty,"Never export previous selection while loading")
+        await until("Only checked projects feed chart, timeline and skip status in sidebar order") {
+            model.projectGroups == included && model.rangeRecords == included.flatMap(\.records) &&
+            dash.charts.accessibilityLabel()?.hasPrefix("区间提交 2 次") == true &&
+            dash.skipped.isHidden && dash.export.isEnabled &&
+            model.statsInterval == interval && dash.timeline.visibleRows[0]?.record == model.rangeRecords.first
+        }
+        try await shot(main,"19-SelectedProjects")
+        let url = root.appendingPathComponent("selected.txt")
+        main.exportDestination = { name in
+            require(name.hasPrefix("所选项目_"),"Selected project report name")
+            return url
+        }
+        let firstPreview = await preview(main)
+        firstPreview.dismiss.performClick(nil)
+        require(main.dialog == nil && !FileManager.default.fileExists(atPath:url.path),"Cancel preview without saving")
+        let view = await preview(main)
+        try await shot(main,"20-ExportPreview")
+        view.confirm.performClick(nil)
+        await until("Write selected projects report") { FileManager.default.fileExists(atPath:url.path) }
+        let text = try String(contentsOf:url,encoding:.utf8)
+        require(text == view.text.string,"Saved selection matches grouped TXT preview")
+        let headers = text.split(separator:"\n").filter { $0.hasPrefix("项目　") }
+        require(headers.count == 2 && zip(headers,included).allSatisfy { $0.hasPrefix("项目　\($1.name) ·") } &&
+                text.contains("合计 2 个项目，共 2 次提交") && !text.contains("已跳过") &&
+                !text.contains(projects[0].records[0].oid), "Export excludes unchecked projects and their warnings")
+        dash.picker.segments[0].performClick(nil)
+        model.setMine(false)
+        await until("Refresh available once the new date and author have loaded") {
+            !dash.refresh.isHidden && dash.refresh.isEnabled && dash.export.isEnabled
+        }
+        dash.refresh.performClick(nil)
+        await until("Preserve checked projects through date, author and refresh changes") {
+            model.statsInterval != interval && model.projectGroups.map(\.path) == included.map(\.path) &&
+            dash.charts.summary?.total == 2 && dash.export.isEnabled
+        }
+        let edit = await openPicker()
+        require(edit.rows.map(\.state) == [.off,.on,.on,.off,.off],"Reopen with the applied checkmarks")
+        edit.all.performClick(nil)
+        require(edit.rows.allSatisfy { $0.state == .on },"Select all from a partial selection")
+        edit.dismiss.performClick(nil)
+        require(main.dialog == nil && model.projectGroups.map(\.path) == included.map(\.path),"Cancel keeps selection")
+        model.setMine(true)
+        model.chooseRange(from:interval.start,through:interval.end.addingTimeInterval(-1))
+        let restore = await openPicker()
+        restore.all.performClick(nil)
+        restore.confirm.performClick(nil)
+        await until("Select all restores the original project groups and skipped projects") {
+            model.projectGroups == projects && dash.export.isEnabled && !dash.skipped.isHidden
+        }
+    }
+
+    static func checkProjects(_ main:MainWindow, _ spec:Fixture) async throws {
+        let model = main.model, dash = main.dash
+        model.setMine(false)
+        main.sidebar.allProjects.performClick(nil)
+        await until("All projects defaults to my own commits across local branches") {
+            model.filteringSelf && model.rangeRecords.count == spec.overview[0]+5 && dash.export.isEnabled
+        }
+        require(model.rangeRecords.contains { $0.email == "lin@work.test" } &&
+                !model.rangeRecords.contains { $0.email == "kai@example.test" },
+                "Use each project's own author email")
+        require(model.projectGroups.map { $0.records.count } == [spec.overview[0]+2,1,1,1,0] &&
+                model.skippedProjects.count == 1 && dash.charts.summary?.total == model.rangeRecords.count,
+                "All projects chart, groups and list agree")
+        try await shot(main,"16-AllProjects")
+        require(dash.timeline.expandedProjects.count == 1, "Expand only the first project initially")
+        dash.timeline.projectButtons.first?.performClick(nil)
+        require(dash.timeline.expandedProjects.isEmpty, "Collapse project commits")
+        dash.timeline.projectButtons.first?.performClick(nil)
+        require(dash.timeline.expandedProjects.count == 1, "Restore project commits")
+        dash.skipped.performClick(nil)
+        await until("Explain missing email without counting another author") {
+            main.alert?.informativeText.contains("recipe-catalog") == true &&
+            main.alert?.informativeText.contains("邮箱") == true
+        }
+        main.alert?.buttons.first?.performClick(nil)
+        await until("Dismiss skipped projects") { main.alert == nil && main.window.attachedSheet == nil }
+        dash.picker.segments[1].performClick(nil)
+        await until("All projects week covers every local branch") {
+            model.rangeRecords.count == spec.overview[1]+5 && dash.export.isEnabled &&
+            dash.charts.summary?.total == model.rangeRecords.count
+        }
+        try await shot(main,"16b-Week")
+        dash.picker.custom.performClick(nil)
+        await delay(340)
+        guard let picker = main.dialog as? RangePicker else { fail("All projects range picker") }
+        let calendar = model.dates.calendar, today = calendar.startOfDay(for:Date())
+        picker.start.dateValue = calendar.date(byAdding:.day,value:-28,to:today)!
+        picker.end.dateValue = today
+        picker.confirm.performClick(nil)
+        require(!dash.export.isEnabled,"Disable stale all-project export")
+        await until("All projects custom dates include every matching record") {
+            model.rangeRecords.count == spec.total+5 && dash.export.isEnabled &&
+            model.projectGroups.first?.records.count == spec.total+2
+        }
+        let frame = main.window.frame
+        main.window.setContentSize(main.window.minSize)
+        await delay()
+        dash.timeline.projectButtons.last?.performClick(nil)
+        await delay()
+        let scroll = dash.timeline.scroll, clip = scroll.contentView
+        clip.scroll(to:NSPoint(x:0,y:max(0,(scroll.documentView?.frame.height ?? 0)-clip.bounds.height)))
+        scroll.reflectScrolledClipView(clip)
+        await until("Last project is visible in compact view") {
+            dash.timeline.visibleRows[spec.total+4]?.record == model.rangeRecords.last
+        }
+        try await shot(main,"17-AllRange")
+        main.window.setFrame(frame,display:true)
+        let url = root.appendingPathComponent("projects.txt")
+        main.exportDestination = { name in
+            require(name.hasPrefix("全部项目_") && name.hasSuffix(".txt"),"All projects report name")
+            return url
+        }
+        let view = await preview(main)
+        view.confirm.performClick(nil)
+        await until("Write all projects report") { FileManager.default.fileExists(atPath:url.path) }
+        let report = try String(contentsOf:url,encoding:.utf8)
+        require(report == view.text.string,"All projects including folded records match TXT preview")
+        let lines = report.split(separator:"\n")
+        let headers = lines.filter { $0.hasPrefix("项目　") }
+        let groups = model.projectGroups.filter { !$0.records.isEmpty }
+        require(headers.count == 4 && zip(headers,groups).allSatisfy { line, group in
+            line.hasPrefix("项目　\(group.name) · \(group.records.count) 次提交")
+        } && report.contains("合计 4 个项目，共 \(spec.total+5) 次提交") &&
+            report.contains("已跳过 1 个项目") && !report.contains("kai@example.test") && !report.contains(root.path),
+            "Report includes ordered project subtotals, skips and grand total")
+        let rows = lines.filter { !$0.hasPrefix("提交时间") && $0.split(separator:"\t").count == 5 }
+        require(rows.count == spec.total+5 && zip(rows,model.rangeRecords).allSatisfy { $0.contains($1.oid) },
+                "Grouped text matches all visible rows in order")
+        try await checkProjectFilter(main)
+        model.setMine(false)
+        await until("All authors includes unconfigured projects and colleague") {
+            model.rangeRecords.count == spec.total+6 && model.skippedProjects.isEmpty && dash.export.isEnabled
+        }
+        model.setMine(true)
+        await until("Restore my cross-project commits") { model.rangeRecords.count == spec.total+5 && dash.export.isEnabled }
+        let original = URL(fileURLWithPath:spec.paths[3])
+        let moved = root.appendingPathComponent("temporarily-unavailable")
+        try FileManager.default.moveItem(at:original,to:moved)
+        model.refresh(all:true,force:true)
+        await until("Missing repository does not block other projects") {
+            model.rangeRecords.count == spec.total+4 && model.skippedProjects.count == 2 && dash.export.isEnabled
+        }
+        try FileManager.default.moveItem(at:moved,to:original)
+        model.refresh(all:true,force:true)
+        await until("Recovered project rejoins the same date range") {
+            model.rangeRecords.count == spec.total+5 && model.skippedProjects.count == 1 && dash.export.isEnabled
+        }
+        model.jump(to:today,period:.day)
+        dash.goBack.performClick(nil)
+        await until("Back restores project") { !model.allProjects && model.snapshot != nil }
+        dash.goForward.performClick(nil)
+        await until("Forward restores project statistics") { model.allProjects && !model.rangeLoading }
+        main.sidebar.items[0].performClick(nil)
+        await until("Return to single project with original author filter") {
+            model.snapshot != nil && !model.filteringSelf && !model.rangeLoading && dash.projectFilter.isHidden
+        }
+        model.setMine(true)
+        await until("Restore original project") { model.activity != nil && !model.pageLoading }
+    }
+
+    static func exercise(_ main:MainWindow) async throws {
+        let spec = try JSONDecoder().decode(Fixture.self,from:Data(contentsOf:root.appendingPathComponent("fixture.json")))
+        let urls = spec.paths.map { URL(fileURLWithPath:$0,isDirectory:true).resolvingSymlinksInPath() }
+        // Foundation can spell /private/var as /var. Compare both sides as Foundation paths.
+        let expectedPaths = urls.map(\.path)
+        require(urls.count == 5 && urls.allSatisfy { $0.path.hasPrefix(root.path+"/") &&
+            FileManager.default.fileExists(atPath:$0.appendingPathComponent(".git/HEAD").path) }, "Isolated repositories")
+        let model = main.model
+        let dash = main.dash
+        var routed = [(URL, URL)]()
+        main.apps.launch = { folder,app,done in routed.append((folder,app)); done(nil) }
+        var copied = ""
+        dash.timeline.copyToClipboard = { id in copied = id; return true }
+        await delay(550)
+        require(model.path == nil && !dash.start.isHidden && main.window.isVisible,"First launch")
+        try await shot(main,"00-Welcome")
+        await checkStatusItem(main)
+        try await checkSettings(main)
+        main.importFolders(urls + [urls[0].appendingPathComponent("src")])
+        await until("Batch add, resolve root, deduplicate and load status") {
+            model.rows.count == 5 && model.snapshot != nil && model.activity != nil && !model.pageLoading
+        }
+        require(model.library.paths == expectedPaths && model.path == expectedPaths[0], "Sidebar order and active project")
+        require(model.rows[expectedPaths[0]]?.count == 3 && model.rows[expectedPaths[2]]?.count == 2 &&
+                model.rows[expectedPaths[4]]?.count == 0, "Uncommitted counts")
+        require(model.history.count == 80 && model.hasMore && model.filteringSelf,"First history page")
+        let totals = model.activity!.overview(on:Date(),dates:model.dates).map(\.total)
+        require(totals == spec.overview,"Overview \(totals)")
+        try await shot(main,"01-Dashboard")
+        let menu = await branches(main,select:"feature/order")
+        try await shot(main,"02-Branches")
+        menu.search.replace("origin/dev")
+        require(menu.selection?.name == "origin/develop", "Remote branch filtering")
+        menu.search.replace("order")
+        require(menu.selection?.name == "feature/order","Local branch filtering")
+        menu.viewHistory.performClick(nil)
+        await until("View a branch without switching") {
+            model.previewBranch?.name == "feature/order" && model.history.first?.title == "添加订单号快捷筛选"
+        }
+        require(try Repository.open(urls[0]).status().branch == "develop","Preview left HEAD on develop")
+        try await shot(main,"07-Preview")
+        dash.back.performClick(nil)
+        await until("Return to checked-out branch") { model.preview == nil && model.activity != nil && !model.pageLoading }
+        dash.changes.performClick(nil)
+        await delay(360)
+        let changes = main.popover?.contentViewController?.view as? Changes
+        require(changes?.state.changes.count == 3,"Uncommitted files popover")
+        try await shot(main,"08-Changes")
+        main.closePopup()
+        await delay()
+        dash.terminal.performClick(nil)
+        if main.apps.editor.current != nil { dash.editor.performClick(nil) }
+        require(routed.first?.1.lastPathComponent == "Terminal.app" && routed.allSatisfy { $0.0.path == urls[0].path },
+                "Terminal receives exact root URL, including shell punctuation")
+        if let editor = main.apps.editor.current {
+            require(routed.count == 2 && routed.last?.1 == editor.url, "Open in \(editor.name)")
+        }
+        let terminalMenu = dash.applicationMenu(.terminal)
+        require(!dash.terminalArrow.isHidden && terminalMenu.items.first?.state == .on &&
+                terminalMenu.items.first?.title == "终端" && terminalMenu.items.last?.title == "选择其他应用…",
+                "Terminal menu defaults to macOS Terminal and offers a custom app")
+        let editorBefore = main.apps.editor.current
+        let iTermPath = "/Applications/iTerm.app"
+        if FileManager.default.fileExists(atPath:iTermPath) {
+            guard let item = terminalMenu.items.first(where:{ $0.title == "iTerm2" && $0.toolTip == iTermPath }) else {
+                fail("Installed iTerm2 was not listed")
+            }
+            let count = routed.count
+            terminalMenu.performActionForItem(at:terminalMenu.index(of:item))
+            require(routed.count == count+1 && routed.last?.1.path == iTermPath && routed.last?.0.path == urls[0].path,
+                    "Selecting iTerm2 opens the exact project root")
+            require(dash.applicationMenu(.terminal).items.filter { $0.state == .on }.map(\.title) == ["iTerm2"] &&
+                    dash.terminal.toolTip?.contains("iTerm2") == true && main.apps.editor.current == editorBefore,
+                    "The checkmark and toolbar reflect iTerm2 independently of the editor")
+            let restored = try Library.load(from:file)
+            require(restored.terminal == iTermPath,"Save the selected terminal across launches")
+            dash.terminal.performClick(nil)
+            guard let menu = NSApp.mainMenu?.items.compactMap(\.submenu).first(where:{ $0.title == "项目" }),
+                  let shortcut = menu.items.first(where:{ $0.keyEquivalent == "t" }) else { fail("Missing terminal command") }
+            menu.performActionForItem(at:menu.index(of:shortcut))
+            require(routed.count == count+3 && routed.suffix(2).allSatisfy { $0.1.path == iTermPath && $0.0.path == urls[0].path },
+                    "Toolbar and Command-T both use the selected terminal")
+            dash.applicationMenu(.terminal).performActionForItem(at:0)
+            require(routed.last?.1.lastPathComponent == "Terminal.app","Switch back to macOS Terminal")
+            dash.chooseApplication(URL(fileURLWithPath:iTermPath,isDirectory:true),for:.terminal)
+            require(routed.last?.1.path == iTermPath && main.apps.terminal.current?.name == "iTerm2",
+                    "The custom application picker uses the same terminal preference")
+        }
+        try await shot(main,"21-Terminal")
+        dash.timeline.visibleRows[0]?.copy.performClick(nil)
+        require(copied == model.history.first?.oid,"Copy full commit ID through test pasteboard")
+        dash.timeline.more.performClick(nil)
+        await until("Fetch next page") { !model.pageLoading && !model.hasMore }
+        require(model.history.count == spec.total && Set(model.history.map(\.oid)).count == spec.total,"All own commits, no duplicates")
+        model.setMine(false)
+        await until("All authors") { !model.pageLoading && !model.filteringSelf && model.activity != nil }
+        model.loadPage()
+        await until("Colleague included once") { model.history.count == spec.total+1 }
+        model.setMine(true)
+        await until("Restore author filter") { model.filteringSelf && !model.pageLoading && model.activity != nil }
+        dash.statsTab.performClick(nil)
+        await until("Day records") { model.displayStats && model.rangeRecords.count == spec.overview[0] }
+        for (i,name) in ["03-Day","04-Week","05-Month"].enumerated() {
+            dash.picker.segments[i].performClick(nil)
+            require(dash.charts.summary?.total == spec.overview[i] && model.period.rawValue == i, name + " chart")
+            await until(name + " records ready") { !model.rangeLoading }
+            let span = model.dates.interval(model.period, at:model.selectedDate)
+            require(model.rangeRecords.count == spec.overview[i] &&
+                    model.rangeRecords.allSatisfy { $0.date >= span.start && $0.date < span.end },
+                    name + " lists every commit in the chart interval")
+            require(dash.charts.counts.reduce(0,+) == spec.overview[i], name + " bar totals")
+            if i != Period.week.rawValue {
+                dash.charts.toggleStyle.performClick(nil)
+                require(dash.charts.showingAlternate, "Original chart style available")
+                try await shot(main,name + "-Alternate")
+                dash.charts.toggleStyle.performClick(nil)
+            }
+            if i == Period.week.rawValue {
+                dash.picker.previous.performClick(nil)
+                await until("Previous week records ready") { !model.rangeLoading }
+                require(model.rangeRecords.count == dash.charts.summary?.total && model.rangeRecords.count > 1,
+                        "Previous week lists all days")
+                try await shot(main,"04b-PreviousWeek")
+                guard let week = dash.charts.summary, let index = week.counts.firstIndex(where: { $0 > 0 }) else { fail("Missing week bars") }
+                dash.charts.days[index].performClick(nil)
+                await until("Week bar opens the corresponding day") {
+                    model.period == .day && model.statsInterval.start == week.days[index] &&
+                    model.rangeRecords.count == week.counts[index] && !model.rangeLoading
+                }
+                dash.picker.segments[i].performClick(nil)
+                dash.picker.today.performClick(nil)
+            }
+            try await shot(main,name)
+        }
+        let today = model.dates.calendar.component(.day,from:Date())
+        if today > 1 {
+            dash.charts.days[today-2].performClick(nil)
+            await until("Month cell opens yesterday in day view") {
+                model.period == .day && model.rangeRecords.count == 1 && !model.rangeLoading
+            }
+            dash.picker.today.performClick(nil)
+            dash.picker.segments[Period.month.rawValue].performClick(nil)
+        }
+        dash.picker.previous.performClick(nil)
+        await until("Previous month") { !model.rangeLoading && dash.picker.next.isEnabled }
+        dash.picker.today.performClick(nil)
+        await until("Current month") { model.rangeRecords.count == spec.overview[2] && !model.rangeLoading }
+        dash.picker.dateButton.performClick(nil)
+        await delay(360)
+        guard let picker = main.popover?.contentViewController?.view as? CalendarPicker else { fail("Calendar picker") }
+        try await shot(main,"09-Date")
+        picker.confirm.performClick(nil)
+        await delay()
+        let savedFrame = main.window.frame
+        main.window.setContentSize(main.window.minSize)
+        try await shot(main,"10-Compact")
+        require(dash.branch.frame.maxX < dash.terminal.frame.minX && dash.terminalArrow.frame.maxX < dash.editor.frame.minX,
+                "Both application menus fit next to the branch at minimum window width")
+        main.window.setFrame(savedFrame,display:true)
+        try await checkRange(main,spec)
+        try await checkProjects(main,spec)
+        dash.historyTab.performClick(nil)
+        require(dash.export.isHidden,"Export only appears in statistics")
+        main.sidebar.search.replace("merchant")
+        require(main.sidebar.items.count == 1, "Sidebar search")
+        main.sidebar.items.first?.performClick(nil)
+        await until("Select another project") { model.path == expectedPaths[1] && model.history.count == 1 }
+        require(model.snapshot?.state.changes.isEmpty == true, "Clean project")
+        dash.terminal.performClick(nil)
+        require(routed.last?.0.path == urls[1].path && routed.last?.1 == main.apps.terminal.current?.url,
+                "The chosen terminal follows the active project")
+        main.sidebar.search.replace("")
+        main.sidebar.items[4].performClick(nil)
+        await until("Unborn HEAD with no user email") { model.snapshot != nil && model.activity != nil && !model.filteringSelf }
+        require(model.history.isEmpty && model.snapshot?.state.oid == nil,"Empty repository")
+        main.sidebar.items[0].performClick(nil)
+        await until("Return to develop") { model.snapshot?.state.branch == "develop" && model.activity != nil }
+        let original = model.snapshot?.state.changes
+        let conflicting = await branches(main,select:"main")
+        conflicting.checkout.performClick(nil)
+        await until("Block overlapping edits") { main.alert != nil }
+        require(main.alert?.informativeText.contains("src/orders.ts") == true && main.alert?.buttons.count == 1,
+                "Show the conflicting path")
+        try await shot(main,"11-Blocked")
+        main.alert?.buttons.first?.performClick(nil)
+        await until("Dismiss error") { main.alert == nil && !model.isReading && main.window.attachedSheet == nil }
+        require(model.snapshot?.state.branch == "develop" && model.snapshot?.state.changes == original,"Kept branch and edits")
+        let first = await branches(main,select:"feature/order")
+        first.checkout.performClick(nil)
+        await until("Ask before carrying edits") { main.alert?.buttons.count == 2 }
+        guard let statusMenu = (NSApp.delegate as? AssistantDelegate)?.statusMenu else { fail("Status menu") }
+        statusMenu.update()
+        require(statusMenu.items[0].isEnabled && !statusMenu.items[1].isEnabled && !statusMenu.items[3].isEnabled,
+                "Menu bar protects unfinished branch switches")
+        try await shot(main,"12-Confirm")
+        main.alert?.buttons.last?.performClick(nil)
+        await until("Cancelled switch") { main.alert == nil && !model.isSwitching && !model.isReading }
+        require(model.snapshot?.state.branch == "develop" && model.snapshot?.state.changes == original,"Cancel preserved edits")
+        let second = await branches(main,select:"feature/order")
+        second.checkout.performClick(nil)
+        await until("Second switch confirmation") { main.alert?.buttons.count == 2 }
+        main.alert?.buttons.first?.performClick(nil)
+        await until("Switch and update history") {
+            !model.isSwitching && model.snapshot?.state.branch == "feature/order" &&
+            model.history.first?.title == "添加订单号快捷筛选" && model.activity != nil
+        }
+        require(model.snapshot?.state.changes == original && model.preview == nil,
+                "Retained all staged, unstaged and untracked edits")
+        try await shot(main,"06-Switched")
+        main.activation(true)
+        await delay(500)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath:"/usr/bin/touch")
+        process.arguments = [urls[0].appendingPathComponent("new-file.txt").path]
+        try process.run()
+        await until("FSEvents detected new untracked file") { model.snapshot?.state.changes.count == 4 }
+        let previousTerminal = main.apps.terminal.current
+        if let editor = main.apps.editor.candidates.last {
+            model.chooseEditor(editor.url)
+            dash.editor.performClick(nil)
+            require(routed.last?.1.path == editor.url.path && main.apps.terminal.current == previousTerminal,
+                    "Changing the editor leaves the terminal alone")
+        }
+        let saved = try Library.load(from:file)
+        require(saved == model.library,"Persist selection, projects, author, editor and terminal")
+        model.showAllProjects()
+        require(dash.terminal.isHidden && dash.terminalArrow.isHidden,"Hide the terminal picker outside a single project")
+        model.setStatisticsProjects([expectedPaths[4]])
+        model.remove(expectedPaths[4])
+        await until("Removing the only checked project during aggregation restores all remaining projects") {
+            model.projectSubset == nil && model.projectGroups.count == 4 && !model.isReading && dash.export.isEnabled
+        }
+        require(model.library.paths.count == 4 && FileManager.default.fileExists(atPath:expectedPaths[4]),"Remove from list only")
+        model.setStatisticsProjects([expectedPaths[2]])
+        await until("Statistics can also cover just one checked project") {
+            model.projectGroups.map(\.path) == [expectedPaths[2]] && dash.export.isEnabled
+        }
+        model.select(expectedPaths[0])
+        model.showAllProjects()
+        await until("Returning to cross-project statistics defaults to all projects") {
+            model.projectSubset == nil && model.projectGroups.count == 4 && dash.export.isEnabled
+        }
+    }
+}
+#endif
