@@ -3,7 +3,7 @@
   <h1>Git Assistant</h1>
   <p><b>Mac 菜单栏里的 Git 助手，查分支、看改动，把多个仓库的提交整理成一份 Excel 报表。</b></p>
   <p><a href="#快速开始">快速开始</a> · <a href="#跨项目导出">跨项目导出</a> · <a href="#设置">设置</a> · <a href="#快捷键">快捷键</a> · <a href="Docs/Guide.md">使用指南</a></p>
-  <a href="Scripts/package.sh"><img src="https://img.shields.io/badge/version-1.7.0-0969da?style=flat-square" alt="版本 1.7.0"></a>
+  <a href="Scripts/package.sh"><img src="https://img.shields.io/badge/version-1.7.1-0969da?style=flat-square" alt="版本 1.7.1"></a>
   <a href="Package.swift"><img src="https://img.shields.io/badge/macOS-13%2B-24292f?style=flat-square&amp;logo=apple" alt="macOS 13+"></a>
   <a href="Package.swift"><img src="https://img.shields.io/badge/Swift-5.9%2B-f05138?style=flat-square&amp;logo=swift&amp;logoColor=white" alt="Swift 5.9+"></a>
   <a href="https://github.com/linzheng99/git-assistant/stargazers"><img src="https://img.shields.io/github/stars/linzheng99/git-assistant?style=flat-square" alt="GitHub Stars"></a>
@@ -45,7 +45,7 @@ open "dist/Git Assistant.app"
 
 ```bash
 ./Scripts/make-dmg.sh
-open "dist/Git Assistant-1.7.0.dmg"
+open "dist/Git Assistant-1.7.1.dmg"
 ```
 
 构建产物保存在 `dist/`。应用使用本地临时签名，未经 Apple 公证。
