@@ -36,7 +36,8 @@ cp "$bin/GitAssistant" "$contents/MacOS/GitAssistant"
 if [[ "$configuration" == release ]]; then
   /usr/bin/strip -x "$contents/MacOS/GitAssistant"
 fi
-cp Resources/Squirrel.png "$resources/"
+# The largest in-window logo is 70 pt. Keep the full artwork for the Dock icon below.
+/usr/bin/sips --resampleHeightWidthMax 256 Resources/Squirrel.png --out "$resources/Squirrel.png" >/dev/null
 icon="$PWD/.build/Squirrel.icns"
 if [[ ! -s "$icon" || Resources/Squirrel.png -nt "$icon" || Scripts/Icon.swift -nt "$icon" ]]; then
   swift -module-cache-path "$CLANG_MODULE_CACHE_PATH" Scripts/Icon.swift Resources/Squirrel.png "$temp/Squirrel.iconset"
@@ -57,8 +58,8 @@ cat > "$contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
   <key>CFBundleLocalizations</key><array><string>zh-Hans</string></array>
-  <key>CFBundleShortVersionString</key><string>1.6.0</string>
-  <key>CFBundleVersion</key><string>8</string>
+  <key>CFBundleShortVersionString</key><string>1.6.1</string>
+  <key>CFBundleVersion</key><string>9</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
