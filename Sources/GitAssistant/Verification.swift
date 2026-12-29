@@ -793,7 +793,7 @@ enum Verification {
         await until("FSEvents detected new untracked file") { model.snapshot?.state.changes.count == 4 }
         let previousTerminal = main.apps.terminal.current
         if let editor = main.apps.editor.candidates.last {
-            model.chooseEditor(editor.url)
+            model.chooseApplication(editor.url,for:.editor)
             dash.editor.performClick(nil)
             require(routed.last?.1.path == editor.url.path && main.apps.terminal.current == previousTerminal,
                     "Changing the editor leaves the terminal alone")

@@ -1,6 +1,6 @@
 import AppKit
 
-enum AppKind: String {
+enum AppKind: String, CaseIterable {
     case terminal = "终端"
     case editor = "编辑器"
 }
@@ -32,6 +32,30 @@ final class AppChoice {
         guard app != current else { return }
         current = app
         icon = app.flatMap { $0.name == "VS Code" ? nil : NSWorkspace.shared.icon(forFile:$0.url.path) }
+    }
+
+    func drawIcon(in area:NSRect) {
+        if let icon {
+            icon.draw(in:area,from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,hints:nil)
+        } else { Draw.icon(current == nil ? "square.and.pencil" : "vscode",area) }
+    }
+
+    /// A nil URL requests the system file picker for an application outside the list.
+    func menu(_ choose:@escaping (URL?) -> Void) -> NSMenu {
+        let menu = NSMenu()
+        var options = candidates
+        if let current, !options.contains(current) { options.append(current) }
+        for option in options {
+            let item = MenuAction(option.name,checked:current == option) { choose(option.url) }
+            let image = NSWorkspace.shared.icon(forFile:option.url.path)
+            image.size = NSSize(width:18,height:18)
+            item.image = image
+            item.toolTip = option.url.path
+            menu.addItem(item)
+        }
+        if !options.isEmpty { menu.addItem(.separator()) }
+        menu.addItem(MenuAction("选择其他应用…",image:"ellipsis.circle") { choose(nil) })
+        return menu
     }
 }
 

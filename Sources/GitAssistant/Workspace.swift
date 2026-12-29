@@ -140,14 +140,11 @@ final class Workspace {
         catch { onError("无法保存项目列表", error.localizedDescription) }
     }
 
-    func chooseEditor(_ url: URL) {
-        library.editor = url.path
-        save()
-        onUpdate()
-    }
-
-    func chooseTerminal(_ url: URL) {
-        library.terminal = url.path
+    func chooseApplication(_ url:URL,for kind:AppKind) {
+        switch kind {
+        case .terminal: library.terminal = url.path
+        case .editor: library.editor = url.path
+        }
         save()
         onUpdate()
     }

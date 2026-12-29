@@ -190,10 +190,7 @@ final class Dashboard: Surface {
         button.handler = { [weak self] in self?.open(kind) }
         button.renderer = { [weak self] r,_ in
             guard let choice = self?.apps[kind] else { return }
-            let area = box(12,r.midY-10.5,21,21)
-            if let image = choice.icon {
-                image.draw(in:area,from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,hints:nil)
-            } else { Draw.icon(choice.current == nil ? "square.and.pencil" : "vscode",area) }
+            choice.drawIcon(in:box(12,r.midY-10.5,21,21))
             Draw.text(choice.current?.name ?? kind.rawValue,box(40,0,r.width-48,r.height),Fonts.ui(14,.medium))
         }
         arrow.symbol("chevron.down",size:12)
@@ -211,10 +208,7 @@ final class Dashboard: Surface {
     }
     func chooseApplication(_ url:URL,for kind:AppKind) {
         guard model.snapshot != nil, !model.blocksActions else { return }
-        switch kind {
-        case .terminal: model.chooseTerminal(url)
-        case .editor: model.chooseEditor(url)
-        }
+        model.chooseApplication(url,for:kind)
         open(kind)
     }
     private func authorsMenu() {
@@ -233,25 +227,14 @@ final class Dashboard: Surface {
         menu.popUp(positioning:nil,at:NSPoint(x:model.allProjects ? filter.frame.maxX - menu.size.width : filter.frame.minX,y:filter.frame.maxY+2),in:self)
     }
     func applicationMenu(_ kind:AppKind) -> NSMenu {
-        let menu = NSMenu()
-        let choice = apps[kind]
-        var candidates = choice.candidates
-        if let current = choice.current, !candidates.contains(current) { candidates.append(current) }
-        for option in candidates {
-            let item = MenuAction(option.name,checked:choice.current == option) { [weak self] in
-                self?.chooseApplication(option.url,for:kind)
-            }
-            let icon = NSWorkspace.shared.icon(forFile:option.url.path)
-            icon.size = NSSize(width:18,height:18)
-            item.image = icon
-            item.toolTip = option.url.path
-            menu.addItem(item)
+        apps[kind].menu { [weak self] url in
+            if let url { self?.chooseApplication(url,for:kind) }
+            else { self?.chooseApp(kind) }
         }
-        if !candidates.isEmpty { menu.addItem(.separator()) }
-        menu.addItem(MenuAction("选择其他应用…",image:"ellipsis.circle") { [weak self] in self?.chooseApp(kind) })
-        return menu
     }
     func update() {
+        apps.terminal.select(model.library.terminal)
+        apps.editor.select(model.library.editor)
         let busy = model.blocksActions
         let showStats = model.displayStats
         [branch,changes,terminal,terminalArrow,editor,editorArrow,historyTab,statsTab,marker].forEach { $0.isHidden = model.snapshot == nil }
@@ -306,8 +289,6 @@ final class Dashboard: Surface {
             filter.toolTip = "按各项目的 Git 作者邮箱筛选"
             return
         }
-        apps.terminal.select(model.library.terminal)
-        apps.editor.select(model.library.editor)
         for (kind,button,key) in [(AppKind.terminal,terminal,"T"),(.editor,editor,"E")] {
             let name = apps[kind].current?.name ?? kind.rawValue
             button.setLabel("使用 \(name) 打开项目")
