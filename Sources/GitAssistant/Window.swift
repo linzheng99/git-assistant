@@ -179,6 +179,7 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
 
     func activation(_ active:Bool) {
         if active { settingsView?.refresh() }
+        else { settingsView?.stopRecording() }
         let shouldRefresh = active && !inForeground
         inForeground = active
         monitorIfVisible()
@@ -190,10 +191,12 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
     }
 
     func suspendReads() {
+        settingsView?.stopRecording()
         monitor.stop()
         model.suspendReads()
     }
     func windowWillMiniaturize(_ notification:Notification) { suspendReads() }
+    func windowDidResignKey(_ notification:Notification) { settingsView?.stopRecording() }
     func windowDidDeminiaturize(_ notification:Notification) {
         model.resumeReads()
         monitorIfVisible()
@@ -226,6 +229,7 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
         }
         sidebar.update()
         dash.update()
+        settingsView?.updateApplications()
         dash.updateShortcutHints(shortcuts)
         monitorIfVisible()
         if !model.isSwitching { presentNext() }
@@ -251,20 +255,21 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
             self?.presentNext()
         }
     }
-    private func chooseApp(_ kind:AppKind) {
+    private func chooseApp(_ kind:AppKind, fromSettings:Bool = false) {
         guard window.attachedSheet == nil, !model.blocksActions else { return }
-        closePopup()
+        if !fromSettings { closePopup() }
         let panel = NSOpenPanel()
         panel.directoryURL = URL(fileURLWithPath:"/Applications",isDirectory:true)
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [.applicationBundle]
-        panel.prompt = "选择并打开"
+        panel.prompt = fromSettings ? "选择" : "选择并打开"
         panel.message = kind == .terminal ? "请选择支持打开项目文件夹的终端应用" : "选择用于打开项目文件夹的编辑器"
         panel.beginSheetModal(for:window) { [weak self] result in
             guard let self else { return }
             if result == .OK, let url = panel.url {
-                dash.chooseApplication(url,for:kind)
+                if fromSettings { model.chooseApplication(url,for:kind) }
+                else { dash.chooseApplication(url,for:kind) }
             }
             presentNext()
         }
@@ -324,7 +329,11 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
     }
     func showSettings() {
         guard !model.blocksActions, window.attachedSheet == nil else { return }
-        let view = SettingsView(loginItem:loginItem) { [weak self] in self?.report($0,$1) }
+        let view = SettingsView(loginItem:loginItem,bindings:shortcuts,apps:apps) { [weak self] in self?.report($0,$1) }
+        view.chooseApplication = { [weak self] kind,url in
+            if let url { self?.model.chooseApplication(url,for:kind) }
+            else { self?.chooseApp(kind,fromSettings:true) }
+        }
         view.close = { [weak self] in self?.closePopup() }
         presentDialog(view)
     }
