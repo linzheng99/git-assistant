@@ -1,28 +1,7 @@
 import Foundation
 import GitCore
 
-/// Process and filesystem operations never occupy the main thread or Swift's
-/// cooperative executor. Keep one lane available for the selected repository.
-enum Worker {
-    private static let queue: OperationQueue = {
-        let q = OperationQueue()
-        q.name = "app.gitassistant.local.commands"
-        q.maxConcurrentOperationCount = 3
-        q.qualityOfService = .userInitiated
-        return q
-    }()
-
-    static func run<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
-        try Task.checkCancellation()
-        let result: T = try await withCheckedThrowingContinuation { continuation in
-            queue.addOperation { continuation.resume(with: Result { try autoreleasepool(invoking: body) }) }
-        }
-        try Task.checkCancellation()
-        return result
-    }
-}
-
-struct SidebarStatus: Equatable {
+struct SidebarStatus: Equatable, Sendable {
     var branch: String
     var count: Int?
     var problem: String?
@@ -74,6 +53,8 @@ final class Workspace {
     private(set) var contentVersion = 0
     private var query: Query?
     private let file: URL
+    private let cache = CommitCache()
+    private let memoryPressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .global(qos: .utility))
     private var canPersist = true
     private var readTask: Task<Void, Never>?
     private var rowTask: Task<Void, Never>?
@@ -87,7 +68,11 @@ final class Workspace {
     var onError: (String, String) -> Void = { _, _ in }
     var confirm: (SwitchPlan) async -> Bool = { _ in false }
 
-    init(file: URL) { self.file = file }
+    init(file: URL) {
+        self.file = file
+        memoryPressure.setEventHandler { [cache] in cache.removeAll() }
+        memoryPressure.resume()
+    }
 
     var path: String? { allProjects ? nil : library.selected }
     var filteringSelf: Bool { allProjects ? allProjectsMineOnly : library.mineOnly && snapshot?.email != nil }
@@ -182,6 +167,7 @@ final class Workspace {
         guard !blocksActions else { return }
         let wasCurrent = path == self.path
         library.remove(path)
+        cache.removeAll()
         projectSubset?.remove(path)
         if projectSubset?.isEmpty == true || projectSubset?.count == library.paths.count { projectSubset = nil }
         rows[path] = nil
@@ -275,16 +261,16 @@ final class Workspace {
         rowTask?.cancel()
         let others = library.paths.filter { $0 != path && (!onlyMissing || rows[$0] == nil) }
         rowTask = Task {
-            for item in others {
-                guard !Task.isCancelled else { return }
-                let status: SidebarStatus
-                do {
-                    let state = try await Worker.run { try Repository.reopen(item).status() }
-                    status = SidebarStatus(state)
-                } catch { status = SidebarStatus(error: error) }
-                guard !Task.isCancelled, library.paths.contains(item), item != path else { continue }
-                if rows[item] != status { rows[item] = status; onUpdate() }
+            let results = try? await Worker.map(others, parallelism: 2) { item in
+                do { return SidebarStatus(try Repository.reopen(item).status()) }
+                catch { return SidebarStatus(error: error) }
             }
+            guard !Task.isCancelled, let results else { return }
+            var changed = false
+            for (item, status) in zip(others, results) where library.paths.contains(item) && item != path {
+                if rows[item] != status { rows[item] = status; changed = true }
+            }
+            if changed { onUpdate() }
         }
     }
 
@@ -336,14 +322,18 @@ final class Workspace {
         guard let data = snapshot else { return }
         let request = Query(repo: data.repository, oid: data.revision(preview: preview),
                             email: filteringSelf ? data.email : nil)
-        guard force || request != query || historyFailure != nil || activityFailure != nil else { return }
+        guard force || request != query || historyFailure != nil || activityFailure != nil else {
+            if displayStats { loadRange() }
+            return
+        }
         clearQuery()
         query = request
         loadPage()
-        if displayStats { loadRange() }
-        activityTask = Task {
+        activityTask = Task { [cache] in
             do {
-                let result = try await Worker.run { try request.repo.activity(oid: request.oid, email: request.email) }
+                let result = try await Worker.run {
+                    try cache.activity(request.repo, oid: request.oid, email: request.email)
+                }
                 guard !Task.isCancelled, request == query else { return }
                 activity = result
             } catch {
@@ -352,6 +342,7 @@ final class Workspace {
             }
             onUpdate()
         }
+        if displayStats { loadRange() }
     }
 
     func loadPage() {
@@ -382,6 +373,11 @@ final class Workspace {
         if let period { self.period = period; customRange = nil; selectedDate = Date(); preferredDay = false }
         displayStats = show
         if show { loadRange() }
+        else if rangeLoading {
+            rangeTask?.cancel()
+            loadedRange = nil
+            rangeLoading = false
+        }
         onUpdate()
     }
 
@@ -444,12 +440,14 @@ final class Workspace {
             return
         }
         rangeLoading = true
-        rangeTask = Task {
+        rangeTask = Task { [cache, activityTask] in
             do {
                 // Allow quick navigation past intermediate dates before walking the Git graph.
                 try await Task.sleep(nanoseconds: 120_000_000)
+                await activityTask?.value
+                try Task.checkCancellation()
                 let records = try await Worker.run {
-                    try query.repo.records(oid: query.oid, email: query.email, in: interval)
+                    try cache.records(query.repo, oid: query.oid, email: query.email, in: interval)
                 }
                 guard !Task.isCancelled, query == self.query else { return }
                 rangeRecords = records
@@ -470,25 +468,26 @@ final class Workspace {
         rangeLoading = projectGroups.isEmpty
         let projects = statisticsProjects.filter { projectSubset?.contains($0.path) ?? true }
         let mine = filteringSelf
-        rangeTask = Task {
+        rangeTask = Task { [cache, previous = projectGroups] in
             do {
                 try await Task.sleep(nanoseconds: 120_000_000)
-                var groups = [ProjectCommits]()
-                for (path, name) in projects {
-                    let group = try await Worker.run {
-                        ProjectCommits.read(path: path, name: name, mine: mine, interval: interval)
-                    }
-                    groups.append(group)
+                let groups = try await Worker.map(projects) { item in
+                    ProjectCommits.read(path: item.path, name: item.name, mine: mine, interval: interval, cache: cache)
+                }
+                // A foreground refresh with identical results should retain the current scroll position.
+                let change = try await Worker.run { () -> ([Commit], Activity?)? in
+                    guard groups != previous else { return nil }
+                    let records = groups.flatMap(\.records)
+                    let failed = groups.allSatisfy { $0.issue != nil }
+                    return (records, failed ? nil : Activity(seconds: records.map { Int64($0.date.timeIntervalSince1970) }))
                 }
                 guard !Task.isCancelled else { return }
-                // A foreground refresh with identical results should retain the current scroll position.
-                if groups != projectGroups {
+                if let (records, index) = change {
                     projectGroups = groups
-                    rangeRecords = groups.flatMap(\.records)
-                    let failed = groups.allSatisfy { $0.issue != nil }
-                    rangeFailure = failed ? "没有可统计的项目，请查看跳过原因" : nil
+                    rangeRecords = records
+                    rangeFailure = index == nil ? "没有可统计的项目，请查看跳过原因" : nil
                     activityFailure = rangeFailure
-                    activity = failed ? nil : Activity(seconds: rangeRecords.map { Int64($0.date.timeIntervalSince1970) })
+                    activity = index
                     contentVersion += 1
                 }
             } catch {
@@ -533,12 +532,12 @@ final class Workspace {
 }
 
 private extension ProjectCommits {
-    static func read(path: String, name: String, mine: Bool, interval: DateInterval) -> ProjectCommits {
+    static func read(path: String, name: String, mine: Bool, interval: DateInterval, cache: CommitCache) -> ProjectCommits {
         do {
             let repo = try Repository.reopen(path)
             let email = mine ? try repo.email() : nil
             if mine && email == nil { throw GitError("未设置 Git 用户邮箱") }
-            let records = try repo.localRecords(email: email, in: interval)
+            let records = try cache.localRecords(repo, email: email, in: interval)
             return ProjectCommits(path: path, name: name, email: email, records: records)
         } catch {
             return ProjectCommits(path: path, name: name, email: nil, records: [], issue: error.localizedDescription)
