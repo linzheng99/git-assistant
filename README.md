@@ -1,64 +1,105 @@
-# Git Assistant
+<div align="center">
+  <h1>Git Assistant</h1>
+  <p><b>Mac 菜单栏里的 Git 助手，查分支、看改动，把多个仓库的提交整理成一份 Excel 报表。</b></p>
+  <p><a href="#快速开始">快速开始</a> · <a href="#跨项目导出">跨项目导出</a> · <a href="#快捷键">快捷键</a> · <a href="Docs/Guide.md">使用指南</a></p>
+  <a href="Scripts/package.sh"><img src="https://img.shields.io/badge/version-1.6.0-0969da?style=flat-square" alt="版本 1.6.0"></a>
+  <a href="Package.swift"><img src="https://img.shields.io/badge/macOS-13%2B-24292f?style=flat-square&amp;logo=apple" alt="macOS 13+"></a>
+  <a href="Package.swift"><img src="https://img.shields.io/badge/Swift-5.9%2B-f05138?style=flat-square&amp;logo=swift&amp;logoColor=white" alt="Swift 5.9+"></a>
+  <a href="https://github.com/linzheng99/git-assistant/stargazers"><img src="https://img.shields.io/github/stars/linzheng99/git-assistant?style=flat-square" alt="GitHub Stars"></a>
+</div>
 
-一款常驻 macOS 菜单栏的本地 Git 客户端。点一下松鼠图标，就能查看多个仓库的分支和未提交文件，按日期回顾自己的提交，或把一周的工作按项目导出为 TXT。
+<p align="center">
+  <img src="Docs/Preview/21-Terminal.png" alt="Git Assistant 项目侧栏、分支、提交趋势和时间线" width="1000">
+</p>
 
-**macOS 13+** · **Swift / AppKit** · **系统 Git** · **无第三方包依赖**
+> 💡 点一下菜单栏的小松鼠展开窗口，再点一下收起。按 **⌘,** 可以设置登录 Mac 时自动启动。
 
-[构建与安装](#构建与安装) · [使用指南](Docs/Guide.md) · [统计口径](Docs/Guide.md#统计口径) · [对项目的影响](Docs/Guide.md#对项目的影响)
+## 功能
 
-![Git Assistant 主窗口，展示项目侧栏、分支选择、提交统计和 iTerm2 入口](Docs/Preview/21-Terminal.png)
+- **多项目管理**　把仓库拖进窗口，在侧栏查看各项目的当前分支和未提交文件数。
+- **分支预览**　搜索本地和远程跟踪分支，先看提交再决定是否切换。切换前自动检查本地改动。
+- **提交回顾**　按日、周、月或自选日期查看提交。点复制图标即可复制完整提交 ID、标题和多行正文，按住 **⌥** 点击只复制 ID。
+- **跨项目统计**　默认统计全部项目，也能只勾选几个仓库，按各项目的 Git 邮箱筛选自己的提交。
+- **Excel 导出**　先看汇总，再按项目查看明细。工作簿支持表头冻结、列筛选和表间跳转，也可导出 TXT。
+- **终端与编辑器**　直接在项目根目录打开 iTerm2、系统终端、VS Code 或 Cursor，应用会记住你的选择。
 
-## 用它整理一周的提交
+## 快速开始
 
-1. 按 **⌘O** 添加本地仓库，也可以把多个项目文件夹拖进窗口。
-2. 打开侧栏的 **全部项目统计**。默认包含所有项目，点 **统计项目** 可以只勾选这次需要的仓库。
-3. 选 **仅自己** 和 **周**，查看从周一到周日的全部提交。要跨周或跨月时，选 **自选** 并指定起止日期，首尾两天都计入。
-4. 点 **导出** 核对预览，再选保存位置。UTF-8 文本按项目分组，包含各项目小计、总计以及每条提交的时间、作者、邮箱、完整 ID 和标题。收起的项目也会导出。
+需要 macOS 13 或更高版本，以及包含 Swift 5.9 或更高版本的 Xcode 命令行工具。Git Assistant 使用 Swift 和 AppKit 构建，调用系统自带的 Git 和 zip，无第三方包依赖。
 
-| 勾选本次统计的项目 | 保存前预览 TXT |
-| --- | --- |
-| ![项目选择弹窗](Docs/Preview/18-ProjectPicker.png) | ![按项目分组的导出预览](Docs/Preview/20-ExportPreview.png) |
+**从源码运行**
 
-**统计范围**　单个项目按正在查看的分支统计。全部项目统计覆盖各仓库的所有本地分支和分离的 HEAD，同一仓库内共享的提交只计一次。「仅自己」按各仓库的 `user.email` 匹配作者，日期按 Mac 当前时区和 Git 提交者时间计算。详见[统计口径](Docs/Guide.md#统计口径)。
-
-## 日常操作
-
-| 想做什么 | 操作 |
-| --- | --- |
-| 查看项目状态 | 按 **⌘F** 搜索项目，点未提交数量查看暂存、未暂存和未跟踪的文件 |
-| 查看其他分支 | 按 **⌘B** 搜索和预览分支，预览时保留当前工作区。正式切换前会检查本地变更 |
-| 切换记录与统计 | **⌘1** 查看提交记录，**⌘2** 按日、周、月或自选范围统计，图表和列表使用相同的时间范围 |
-| 打开项目目录 | **⌘T** 用所选终端打开，**⌘E** 用所选编辑器打开。下拉菜单可选择已安装的 iTerm2、VS Code、Cursor 等应用 |
-| 显示或收起窗口 | 单击菜单栏松鼠图标。按 **⌘,** 设置登录时自动启动，按 **⌘Q** 退出 |
-
-应用使用 `/usr/bin/git` 读取本机已有的历史，不主动执行 fetch 或 push。正式切换分支会执行 `git switch`。从侧栏移除项目只会删除应用中的记录，磁盘上的仓库会保留。
-
-## 构建与安装
-
-在 macOS 13 或更高版本上准备支持 Swift 5.9 或更高版本的 Xcode 开发工具，并确认 `/usr/bin/git` 可用。在终端中执行以下命令。
-
-```sh
+```bash
 git clone https://github.com/linzheng99/git-assistant.git
 cd git-assistant
 ./Scripts/package.sh
-./Scripts/make-dmg.sh
-open "dist/Git Assistant-1.5.0.dmg"
+open "dist/Git Assistant.app"
 ```
 
-把磁盘映像中的 **Git Assistant** 拖入「应用程序」即可安装。只想本地试用时，执行完 `package.sh` 后可直接运行 `open "dist/Git Assistant.app"`。脚本使用本地临时签名，未做 Apple 公证。应用和安装包生成在 `dist/`，由本机构建。
+首次打开时，按 **⌘O** 选择本地仓库，或把多个项目文件夹拖进窗口。选中项目后，按 **⌘B** 预览分支，按 **⌘2** 查看统计。
+
+**制作安装包**
+
+在上一步的项目目录中运行以下命令，把磁盘映像里的 **Git Assistant** 拖入「应用程序」。
+
+```bash
+./Scripts/make-dmg.sh
+open "dist/Git Assistant-1.6.0.dmg"
+```
+
+构建产物保存在 `dist/`。应用使用本地临时签名，未经 Apple 公证。
+
+## 跨项目导出
+
+写周报时，选「周」就能查看周一到周日的全部提交。如果一次迭代跨了几周，可以自选日期。以商户后台和订单接口为例，三个步骤就能把两个仓库的提交合并到一份 Excel 工作簿里。
+
+1. 打开 **全部项目统计**，点 **统计项目**，只勾选 `merchant-portal` 和 `order-api`，点 **应用**。
+2. 选择 **仅自己**，点 **自选**，把日期设为 12 月 1 日至 29 日，点 **查看**。图表和下方列表都包含首尾两天的提交。
+3. 点 **导出**，在汇总里双击项目行核对明细，再点 **导出** 保存为 `.xlsx`。列表中收起的项目也会导出。
+
+| 选择参与统计的项目 | 预览 Excel 汇总 |
+| --- | --- |
+| [![勾选商户后台和订单接口](Docs/Preview/18-ProjectPicker.png)](Docs/Preview/18-ProjectPicker.png) | [![汇总表和工作表入口](Docs/Preview/20-ExportPreview.png)](Docs/Preview/20-ExportPreview.png) |
+
+这次选中的两个仓库各有一次提交，工作簿里有三张表。
+
+```text
+所选项目_2026-12-01_2026-12-29.xlsx
+├── 汇总               各项目的提交次数、最近提交时间和明细链接
+├── merchant-portal    商户后台的提交记录
+└── order-api          订单接口的提交记录
+```
+
+[查看项目明细表](Docs/Preview/22-Worksheet.png) · [自选日期范围](Docs/Preview/14-RangePicker.png) · [更多导出选项](Docs/Guide.md#查看与导出提交)
+
+## 统计口径
+
+| 场景 | 统计范围 |
+| --- | --- |
+| 单个项目 | 当前查看的分支，预览其他分支时统计随之切换 |
+| 全部项目 | 每个所选仓库的所有本地分支和分离的 HEAD，同一仓库内共享的提交只计一次 |
+| 仅自己 | 用各仓库生效的 `user.email` 匹配提交作者邮箱，跨项目统计会提示跳过缺少邮箱的仓库 |
+| 日期范围 | 按 Git 提交者时间和 Mac 当前时区计算。周从周一开始，月覆盖整个自然月 |
+
+应用读取本机已有的 Git 历史，不会自动执行 `git fetch` 或 `git push`。预览分支会保留当前工作区，确认切换时才执行 `git switch`。从侧栏移除项目会保留磁盘上的仓库。[了解分支切换与本地数据](Docs/Guide.md#对项目的影响)
+
+## 快捷键
+
+| 按键 | 操作 | 按键 | 操作 |
+| --- | --- | --- | --- |
+| **⌘O** | 添加项目 | **⌘F** | 搜索项目 |
+| **⌘B** | 选择分支 | **⌘R** | 刷新项目 |
+| **⌘1** | 提交记录 | **⌘2** | 提交统计 |
+| **⌘T** | 在终端打开 | **⌘E** | 在编辑器打开 |
+| **⌘,** | 设置 | **⌘Q** | 退出应用 |
 
 ## 开发与验证
 
-| 目录 | 内容 |
-| --- | --- |
-| [Sources/GitCore](Sources/GitCore) | Git 命令、工作区状态、分支切换检查、提交统计与文本导出 |
-| [Sources/GitAssistant](Sources/GitAssistant) | AppKit 窗口、菜单栏、统计图表和应用偏好 |
-| [Tests/GitCoreTests](Tests/GitCoreTests) | 使用临时仓库的核心测试 |
-| [Scripts](Scripts) | 图标与应用打包、DMG 制作、界面测试和示例数据 |
+[GitCore](Sources/GitCore) 负责 Git 读取、分支切换、提交索引和报告生成。[GitAssistant](Sources/GitAssistant) 负责菜单栏与 AppKit 界面。收起或最小化窗口时会暂停后台读取，再次打开时增量更新索引。
 
-```sh
-swift test
-./Scripts/verify-ui.sh
+```bash
+swift test                 # 使用临时仓库运行核心测试
+./Scripts/verify-ui.sh     # 验证界面交互、导出文件并生成截图
 ```
 
-界面测试需要已登录的 Mac 图形会话和 `/usr/bin/python3`。脚本使用隔离的项目列表和临时仓库，模拟登录项和外部应用调用。完成后会打印截图与日志所在目录。本文截图来自这些示例项目，详见[界面复测说明](Docs/Guide.md#界面复测)。
+界面测试需要已登录的 Mac 图形会话和 `/usr/bin/python3`。本文截图来自测试脚本生成的示例项目。[查看界面复测说明](Docs/Guide.md#界面复测)
