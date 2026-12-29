@@ -354,6 +354,14 @@ enum Verification {
             model.statsInterval == interval && dash.timeline.visibleRows[0]?.record == model.rangeRecords.first
         }
         try await shot(main,"19-SelectedProjects")
+        var groupedCopy = ""
+        let originalCopy = dash.timeline.copyToClipboard
+        dash.timeline.copyToClipboard = { groupedCopy = $0; return true }
+        dash.timeline.visibleRows[0]?.copy.performClick(nil)
+        await until("Copy full message from the correct project in a grouped report") {
+            groupedCopy == included[0].records[0].oid + "\nfeat: 新增列表页\n\n项目 1"
+        }
+        dash.timeline.copyToClipboard = originalCopy
         let url = root.appendingPathComponent("selected.txt")
         main.exportDestination = { name in
             require(name.hasPrefix("所选项目_"),"Selected project report name")
@@ -598,7 +606,11 @@ enum Verification {
         }
         try await shot(main,"21-Terminal")
         dash.timeline.visibleRows[0]?.copy.performClick(nil)
-        require(copied == model.history.first?.oid,"Copy full commit ID through test pasteboard")
+        await until("Copy ID, original subject and multiline body through test pasteboard") {
+            copied == model.history[0].oid + "\nfeat: 新增第三方订单号查询\n\n第一行说明\n第二行说明"
+        }
+        dash.timeline.visibleRows[0]?.copyRecord(onlyID: true)
+        require(copied == model.history.first?.oid,"Option-click still copies the full ID alone")
         dash.timeline.more.performClick(nil)
         await until("Fetch next page") { !model.pageLoading && !model.hasMore }
         require(model.history.count == spec.total && Set(model.history.map(\.oid)).count == spec.total,"All own commits, no duplicates")

@@ -99,6 +99,19 @@ extension RepositoryTests {
         try git("commit", "--allow-empty", "-qm", title, at: date, email: email)
     }
 
+    func testCopyIncludesFullHashAndUnabridgedMessageFromSelectedCommit() throws {
+        let message = "feat(core)!: 保留前缀和表情 🐿️\n\n第一行说明\n  缩进的第二行\n\nRefs: #42"
+        try commit(message)
+        let oid = try git("rev-parse", "HEAD")
+        try commit("另一个提交")
+        let repo = try Repository.open(project)
+        XCTAssertEqual(try repo.clipboardText(oid: oid), oid + "\n" + message)
+        XCTAssertThrowsError(try repo.clipboardText(oid: "--branches"))
+        try git("commit", "--allow-empty", "--allow-empty-message", "-qm", "")
+        let empty = try git("rev-parse", "HEAD")
+        XCTAssertEqual(try repo.clipboardText(oid: empty), empty)
+    }
+
     func testBranchPreviewReadsOnlySelectedBranchAndRespectsAuthor() throws {
         try commit("chore: 基础提交")
         try git("switch", "-qc", "feature/order")

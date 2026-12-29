@@ -2,7 +2,7 @@ import AppKit
 import GitCore
 
 final class CommitRow: Surface {
-    let copy = ActionButton("复制完整提交 ID")
+    let copy = ActionButton("复制提交 ID 和提交信息")
     private(set) var record: Commit?
     private var time = ""
     private var timeWidth: CGFloat = 73
@@ -12,12 +12,12 @@ final class CommitRow: Surface {
     private var showAuthor = false
     private var copied = false
     private var reset: DispatchWorkItem?
-    var onCopy: (String) -> Bool = { _ in false }
+    var onCopy: (Commit, Bool) -> Void = { _,_ in }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         addSubview(copy)
-        copy.toolTip = "复制完整提交 ID"
+        copy.toolTip = "复制完整提交 ID 和提交信息，按住 ⌥ 只复制 ID"
         copy.renderer = { [weak self] r, hot in
             guard let self, let commit = self.record else { return }
             let text = copied ? "已复制" : String(commit.oid.prefix(7))
@@ -29,13 +29,18 @@ final class CommitRow: Surface {
                 Draw.icon(copied ? "checkmark" : "doc.on.doc", box(x,r.midY-7,14,14), color)
             }
         }
-        copy.handler = { [weak self] in self?.copyID() }
+        copy.handler = { [weak self] in
+            self?.copyRecord(onlyID: NSApp.currentEvent?.modifierFlags.contains(.option) == true)
+        }
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
     }
     required init?(coder: NSCoder) { fatalError() }
-    private func copyID() {
-        guard let record, onCopy(record.oid) else { return }
+    func copyRecord(onlyID: Bool) {
+        if let record { onCopy(record, onlyID) }
+    }
+    func didCopy(_ commit: Commit) {
+        guard record == commit else { return }
         reset?.cancel()
         copied = true
         copy.needsDisplay = true
@@ -61,7 +66,7 @@ final class CommitRow: Surface {
         self.showAuthor = showAuthor
         toolTip = "\(record.subject)\n\(record.author) <\(record.email)>\n\(record.oid)"
         setAccessibilityLabel("\(time)，\(record.author)，\(record.subject)")
-        copy.setLabel("复制提交 \(record.oid.prefix(7)) 的完整 ID")
+        copy.setLabel("复制提交 \(record.oid.prefix(7)) 的完整 ID 和信息，按住 Option 只复制 ID")
         copy.needsDisplay = true
         needsDisplay = true
     }
@@ -173,6 +178,7 @@ final class Timeline: Surface {
     private var updating = false
     private static let titleHeight: CGFloat = 53
     private static let headerHeight: CGFloat = 42
+    private var copyTask: Task<Void, Never>?
     var copyToClipboard: (String) -> Bool = { id in
         NSPasteboard.general.clearContents()
         return NSPasteboard.general.setString(id, forType: .string)
@@ -192,6 +198,24 @@ final class Timeline: Surface {
         }
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    private func copyCommit(_ commit: Commit, index: Int, row: CommitRow?, onlyID: Bool) {
+        copyTask?.cancel()
+        if onlyID {
+            if copyToClipboard(commit.oid) { row?.didCopy(commit) }
+            return
+        }
+        let path = grouped ? doc.cards.first { $0.indices.contains(index) }?.path : model.path
+        let changeCount = NSPasteboard.general.changeCount
+        copyTask = Task { [weak self, weak row] in
+            var text = commit.oid + (commit.subject.isEmpty ? "" : "\n" + commit.subject)
+            if let path, let full = try? await Worker.run({
+                try Repository.reopen(path).clipboardText(oid: commit.oid)
+            }) { text = full }
+            guard !Task.isCancelled, NSPasteboard.general.changeCount == changeCount else { return }
+            if self?.copyToClipboard(text) == true { row?.didCopy(commit) }
+        }
+    }
 
     private func buildCards() {
         let tiles = Dictionary(uniqueKeysWithValues: model.library.paths.enumerated().map { ($0.element, $0.offset) })
@@ -388,7 +412,9 @@ final class Timeline: Surface {
                 row = pool.popLast() ?? CommitRow(frame: .zero)
                 if row.superview == nil { doc.addSubview(row) }
                 visibleRows[i] = row
-                row.onCopy = { [weak self] id in self?.copyToClipboard(id) ?? false }
+                row.onCopy = { [weak self, weak row] commit, onlyID in
+                    self?.copyCommit(commit, index: i, row: row, onlyID: onlyID)
+                }
                 let date = records[i].date, calendar = model.dates.calendar
                 var time = timeOfDay(date,calendar)
                 if grouped {

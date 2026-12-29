@@ -53,7 +53,7 @@ for index, repo in enumerate(paths):
     write("README.md", "Local UI fixture")
     git("add", ".")
     if index:
-        commit("feat: 新增列表页", now)
+        commit(f"feat: 新增列表页\n\n项目 {index}", now)
         if index == 2:
             write("src/orders.ts", "export const pageSize = 28")
             write("tests/search.ts", "test")
@@ -64,7 +64,7 @@ for index, repo in enumerate(paths):
                 "style: 调整表格列宽", "fix: 补全状态展示", "test: 增加筛选测试", "feat: 增加订单统计"]
     today = [(9, 16, "feat: 补充场站筛选条件"), (11, 42, "style: 调整日志复制按钮位置"),
              (14, 8, "refactor: 优化订单查询参数"), (15, 21, "fix: 修复订单列表筛选异常"),
-             (16, 32, "feat: 新增第三方订单号查询")]
+             (16, 32, "feat: 新增第三方订单号查询\n\n第一行说明\n第二行说明")]
     for idx, count in enumerate(counts):
         offset = len(counts) - 1 - idx
         date = day - timedelta(days=offset)

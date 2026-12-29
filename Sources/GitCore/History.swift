@@ -107,6 +107,15 @@ extension Repository {
         return args + ["--"]
     }
 
+    public func clipboardText(oid: String) throws -> String {
+        let args = try logArguments(scope: .revision(oid), email: nil, format: "%B", options: ["-1"])
+        let data = try git(args)
+        guard data.last == 0 else { throw GitError("无法读取提交信息。") }
+        var message = data.dropLast().utf8String
+        if message.last?.isNewline == true { message.removeLast() }
+        return message.isEmpty ? oid : oid + "\n" + message
+    }
+
     public func history(oid: String?, email: String?, offset: Int = 0, limit: Int = 80) throws -> HistoryPage {
         guard let oid else { return HistoryPage(records: [], hasMore: false) }
         let count = min(max(1, limit), 5000)
