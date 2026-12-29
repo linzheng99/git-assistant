@@ -69,9 +69,11 @@ final class Dashboard: Surface {
         goForward.handler = { [weak self] in self?.navigate(forward:true) }
         goBack.hoverRadius = 16
         goForward.hoverRadius = 16
-        refresh.symbol("arrow.clockwise",size:17,color:Ink.text)
         refresh.hoverRadius = 17
-        refresh.handler = { [weak model] in model?.refresh(all:true,force:true) }
+        refresh.handler = { [weak model] in
+            guard let model else { return }
+            model.refresh(all:model.allProjects,force:true)
+        }
         start.handler = { [weak self] in
             guard let self else { return }
             if self.model.problem == nil { self.add() }
@@ -240,8 +242,17 @@ final class Dashboard: Surface {
         updateNavigation()
         goBack.isHidden = !normal && model.problem == nil
         goForward.isHidden = goBack.isHidden
-        refresh.isHidden = !model.allProjects
-        refresh.isEnabled = !busy && !model.rangeLoading
+        let refreshing = model.isReading || model.rangeLoading || (model.pageLoading && model.history.isEmpty)
+        refresh.isHidden = !normal
+        refresh.isEnabled = !busy && !refreshing
+        if model.allProjects {
+            refresh.showHover = true
+            refresh.symbol("arrow.clockwise",size:17,color:Ink.text)
+            refresh.setLabel("刷新全部项目")
+        } else {
+            refresh.configure(refreshing ? "刷新中" : "刷新",icon:refreshing ? nil : "arrow.clockwise",style:.outlined,size:13)
+            refresh.setLabel(refreshing ? "正在刷新提交记录" : "刷新当前仓库的提交记录")
+        }
         filter.isHidden = !normal
         projectFilter.isHidden = !model.allProjects
         if model.allProjects {
@@ -309,7 +320,7 @@ final class Dashboard: Surface {
         statsTab.needsDisplay = true
     }
     func updateShortcutHints(_ keys:Shortcuts) {
-        refresh.toolTip = "刷新全部项目  \(keys[.refresh])"
+        refresh.toolTip = (model.allProjects ? "刷新全部项目" : "刷新当前仓库的本地提交记录") + "  \(keys[.refresh])"
         historyTab.toolTip = "提交记录  \(keys[.history])"
         statsTab.toolTip = "提交统计  \(keys[.stats])"
         branch.toolTip = "当前工作分支 · \(branchName)  \(keys[.branches])"
@@ -343,6 +354,7 @@ final class Dashboard: Surface {
         }
         filter.frame = box(w-x-101,103,103,34)
         export.frame = box(filter.frame.minX-91,103,81,33)
+        refresh.frame = box((model.displayStats ? export.frame.minX : filter.frame.minX)-91,103,81,33)
         editorArrow.frame = box(w-x-32,20,32,33)
         editor.frame = box(editorArrow.frame.minX-toolWidth(.editor),20,toolWidth(.editor),33)
         terminalArrow.frame = box(editor.frame.minX-42,20,32,33)

@@ -807,6 +807,42 @@ enum Verification {
         }
         main.activation(true)
         await until("Finish activation refresh") { !model.isReading && !model.pageLoading && model.activity != nil }
+
+        // A manual refresh must also work when no filesystem notification arrives.
+        main.monitor.stop()
+        try commit("补入漏掉的提交")
+        let head = try Repository.open(folder).status().oid
+        require(head != nil && model.snapshot?.state.oid != head, "Missed event leaves a stale snapshot")
+        require(!dash.refresh.isHidden && dash.refresh.isEnabled &&
+                dash.refresh.toolTip?.contains(main.shortcuts[.refresh]) == true &&
+                dash.refresh.frame.maxX < dash.filter.frame.minX && dash.statsTab.frame.maxX < dash.refresh.frame.minX,
+                "Single-project history has a refresh button with the configured shortcut")
+        click(dash.refresh)
+        await until("One click rereads HEAD, the visible timeline and the activity totals") {
+            model.snapshot?.state.oid == head && model.history.count == 3 && model.filteringSelf &&
+            dash.timeline.visibleRows[0]?.record?.oid == head && dash.refresh.isEnabled &&
+            model.activity?.count(in:model.dates.interval(.day,at:Date())) == 3
+        }
+
+        model.setMine(false)
+        model.showStatistics(true)
+        model.chooseRange(from:Date(),through:Date())
+        await until("Allow export of the current custom range before refreshing") {
+            model.rangeRecords.count == 3 && dash.export.isEnabled && dash.refresh.isEnabled
+        }
+        let interval = model.statsInterval
+        main.monitor.stop()
+        try commit("统计中刷新")
+        let updated = try Repository.open(folder).status().oid
+        dash.refresh.performClick(nil)
+        require(model.isReading,"Start a new snapshot from the statistics page")
+        require(!dash.export.isEnabled,"Block stale exports during a manual refresh")
+        require(!dash.refresh.isEnabled,"Block repeat clicks during a manual refresh")
+        await until("Refresh updates the chart and the filtered export without resetting the range or author") {
+            !model.filteringSelf && model.customRange == interval && model.activity?.count(in:interval) == 4 &&
+            model.rangeRecords.count == 4 && model.rangeRecords.contains { $0.oid == updated } &&
+            dash.export.isEnabled && dash.refresh.isEnabled
+        }
     }
 
     static func exercise(_ main:MainWindow) async throws {
@@ -852,6 +888,14 @@ enum Verification {
         }
         require(try Repository.open(urls[0]).status().branch == "develop","Preview left HEAD on develop")
         try await shot(main,"07-Preview")
+        let previewVersion = model.contentVersion
+        click(dash.refresh)
+        await until("Keep the preview branch when refreshing") {
+            model.contentVersion > previewVersion && !model.isReading &&
+            model.previewBranch?.name == "feature/order" && model.activity != nil &&
+            model.history.first?.title == "添加订单号快捷筛选"
+        }
+        require(try Repository.open(urls[0]).status().branch == "develop","Refreshing a preview leaves HEAD untouched")
         dash.back.performClick(nil)
         await until("Return to checked-out branch") { model.preview == nil && model.activity != nil && !model.pageLoading }
         dash.changes.performClick(nil)
@@ -990,6 +1034,8 @@ enum Verification {
         let savedFrame = main.window.frame
         main.window.setContentSize(main.window.minSize)
         try await shot(main,"10-Compact")
+        require(dash.statsTab.frame.maxX < dash.refresh.frame.minX && dash.refresh.frame.maxX < dash.export.frame.minX &&
+                dash.export.frame.maxX < dash.filter.frame.minX, "Refresh and export fit at minimum window width")
         require(dash.branch.frame.maxX < dash.terminal.frame.minX && dash.terminalArrow.frame.maxX < dash.editor.frame.minX,
                 "Both application menus fit next to the branch at minimum window width")
         main.window.setFrame(savedFrame,display:true)

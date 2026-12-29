@@ -119,7 +119,7 @@ final class Workspace {
     var blocksActions: Bool { isSwitching || isAdding }
     var statsInterval: DateInterval { customRange ?? dates.interval(period, at: selectedDate) }
     var canExport: Bool {
-        displayStats && !blocksActions && (allProjects ? !isReading : snapshot != nil) && loadedRange == statsInterval &&
+        displayStats && !blocksActions && !isReading && (allProjects || snapshot != nil) && loadedRange == statsInterval &&
         !rangeLoading && rangeFailure == nil && !rangeRecords.isEmpty &&
         (activity == nil || activity?.count(in: statsInterval) == rangeRecords.count)
     }
