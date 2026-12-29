@@ -62,9 +62,10 @@ public struct ActivitySummary: Sendable {
 public struct Activity: Sendable {
     private let sorted: [Int64]
     public init(seconds: [Int64] = []) { sorted = seconds.sorted() }
+    init(sortedSeconds: [Int64]) { sorted = sortedSeconds }
 
-    private func firstIndex(at date: Date) -> Int {
-        let target = Int64(date.timeIntervalSince1970)
+    func firstIndex(at date: Date) -> Int {
+        let target = Int64(date.timeIntervalSince1970.rounded(.up))
         var lo = 0, hi = sorted.count
         while lo < hi {
             let mid = lo + (hi - lo) / 2

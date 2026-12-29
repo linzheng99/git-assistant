@@ -70,7 +70,14 @@ extension Repository {
 
     enum LogScope {
         case revision(String)
+        case revisions([String])
         case localBranches
+    }
+
+    static func isOID(_ value: String) -> Bool {
+        [40, 64].contains(value.utf8.count) && value.utf8.allSatisfy {
+            (48...57).contains($0) || (97...102).contains($0) || (65...70).contains($0)
+        }
     }
 
     func logArguments(scope: LogScope, email: String?, format: String, options: [String]) throws -> [String] {
@@ -82,10 +89,15 @@ extension Repository {
         args += options
         switch scope {
         case .revision(let oid):
-            guard [40, 64].contains(oid.count), oid.allSatisfy({ $0.isHexDigit && $0.isASCII }) else {
+            guard Self.isOID(oid) else {
                 throw GitError("分支提交标识无效，请刷新项目。")
             }
             args.append(oid)
+        case .revisions(let ids):
+            guard !ids.isEmpty, ids.allSatisfy(Self.isOID) else {
+                throw GitError("分支提交标识无效，请刷新项目。")
+            }
+            args += ids
         case .localBranches:
             args.append("--branches")
             // A symbolic HEAD is covered by --branches or points to an unborn branch.
