@@ -211,7 +211,8 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
         suspendReads()
     }
     private func monitorIfVisible() {
-        let enabled = inForeground && window.isVisible && !window.isMiniaturized && !model.isSwitching && !model.readsSuspended
+        // A commit often happens in a terminal beside an inactive, visible window.
+        let enabled = window.isVisible && !window.isMiniaturized && !model.isSwitching && !model.readsSuspended
         monitor.update(enabled ? model.snapshot : nil)
     }
     private func updateShortcutHints() {

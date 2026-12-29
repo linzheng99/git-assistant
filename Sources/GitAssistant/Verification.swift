@@ -776,6 +776,39 @@ enum Verification {
         await until("Restore original project") { model.activity != nil && !model.pageLoading }
     }
 
+    static func checkCommitRefresh(_ main:MainWindow, folder:URL) async throws {
+        func commit(_ title:String) throws {
+            let git = Process()
+            git.currentDirectoryURL = folder
+            git.executableURL = URL(fileURLWithPath:"/usr/bin/git")
+            var env = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("GIT_") }
+            env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+            env["GIT_CONFIG_NOSYSTEM"] = "1"
+            git.environment = env
+            git.arguments = ["-c","core.hooksPath=/dev/null","-c","commit.gpgSign=false",
+                             "commit","--allow-empty","-q","-m",title]
+            try git.run()
+            git.waitUntilExit()
+            guard git.terminationStatus == 0 else { fail("Create isolated commit") }
+        }
+
+        let model = main.model
+        let dash = main.dash
+        model.select(folder.path)
+        model.showStatistics(false)
+        await until("Open clean repository for commit refresh") {
+            model.path == folder.path && model.history.count == 1 && model.activity != nil &&
+            !model.isReading && !model.pageLoading && model.filteringSelf
+        }
+        main.activation(false)
+        try commit("从终端提交")
+        await until("Visible window reflects a new local commit while another app is active") {
+            model.history.count == 2 && dash.timeline.visibleRows[0]?.record?.title == "从终端提交"
+        }
+        main.activation(true)
+        await until("Finish activation refresh") { !model.isReading && !model.pageLoading && model.activity != nil }
+    }
+
     static func exercise(_ main:MainWindow) async throws {
         let spec = try JSONDecoder().decode(Fixture.self,from:Data(contentsOf:root.appendingPathComponent("fixture.json")))
         let urls = spec.paths.map { URL(fileURLWithPath:$0,isDirectory:true).resolvingSymlinksInPath() }
@@ -1043,6 +1076,7 @@ enum Verification {
         await until("Returning to cross-project statistics defaults to all projects") {
             model.projectSubset == nil && model.projectGroups.count == 4 && dash.export.isEnabled
         }
+        try await checkCommitRefresh(main,folder:urls[1])
     }
 }
 #endif

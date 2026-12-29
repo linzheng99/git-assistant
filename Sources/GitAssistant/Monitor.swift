@@ -2,7 +2,7 @@ import AppKit
 import CoreServices
 import GitCore
 
-/// A single event stream for the foreground worktree. Git reads use
+/// A single event stream for the worktree in the visible window. Git reads use
 /// GIT_OPTIONAL_LOCKS=0, so refreshing status does not update the index.
 @MainActor
 final class ProjectMonitor {
