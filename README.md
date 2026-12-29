@@ -2,8 +2,9 @@
   <img src="Docs/Preview/Logo.png" width="152" height="152" alt="Git Assistant 金橙色折纸松鼠图标">
   <h1>Git Assistant</h1>
   <p><b>Mac 菜单栏里的 Git 助手，查分支、看改动，把多个仓库的提交整理成一份 Excel 报表。</b></p>
+  <p><strong><a href="https://github.com/linzheng99/git-assistant/releases/download/v1.7.1/Git-Assistant-1.7.1-arm64.dmg">↓ 下载 Git Assistant 1.7.1</a></strong> · Apple 芯片 · macOS 13+ · DMG 约 3 MB</p>
   <p><a href="#快速开始">快速开始</a> · <a href="#跨项目导出">跨项目导出</a> · <a href="#设置">设置</a> · <a href="#快捷键">快捷键</a> · <a href="Docs/Guide.md">使用指南</a></p>
-  <a href="Scripts/package.sh"><img src="https://img.shields.io/badge/version-1.7.1-0969da?style=flat-square" alt="版本 1.7.1"></a>
+  <a href="https://github.com/linzheng99/git-assistant/releases/tag/v1.7.1"><img src="https://img.shields.io/badge/version-1.7.1-0969da?style=flat-square" alt="查看 1.7.1 更新说明"></a>
   <a href="Package.swift"><img src="https://img.shields.io/badge/macOS-13%2B-24292f?style=flat-square&amp;logo=apple" alt="macOS 13+"></a>
   <a href="Package.swift"><img src="https://img.shields.io/badge/Swift-5.9%2B-f05138?style=flat-square&amp;logo=swift&amp;logoColor=white" alt="Swift 5.9+"></a>
   <a href="https://github.com/linzheng99/git-assistant/stargazers"><img src="https://img.shields.io/github/stars/linzheng99/git-assistant?style=flat-square" alt="GitHub Stars"></a>
@@ -26,9 +27,16 @@
 
 ## 快速开始
 
-需要 macOS 13 或更高版本，以及包含 Swift 5.9 或更高版本的 Xcode 命令行工具。Git Assistant 使用 Swift 和 AppKit 构建，调用系统自带的 Git 和 zip，无第三方包依赖。
+1. 在搭载 Apple 芯片的 Mac 上[下载 1.7.1 安装包](https://github.com/linzheng99/git-assistant/releases/download/v1.7.1/Git-Assistant-1.7.1-arm64.dmg)，需要 macOS 13 或更高版本。
+2. 打开 DMG，将 **Git Assistant** 拖入「应用程序」。升级前请先退出旧版本。
+3. 打开应用，按 **⌘O** 选择本地仓库，或把多个项目文件夹拖进窗口。按 **⌘B** 预览分支，按 **⌘2** 查看统计。
 
-**从源码运行**
+应用调用系统 Git，若 macOS 提示缺少命令行工具，请按提示安装。安装包使用本地临时签名，未经 Apple 公证。[查看更新说明和 SHA-256 校验值](https://github.com/linzheng99/git-assistant/releases/tag/v1.7.1)
+
+<details>
+<summary><strong>从源码运行或自行制作安装包</strong></summary>
+
+需要 macOS 13 或更高版本及包含 Swift 5.9 或更高版本的 Xcode 命令行工具。Git Assistant 使用 Swift 和 AppKit 构建，调用系统自带的 Git 和 zip，无第三方包依赖。
 
 ```bash
 git clone https://github.com/linzheng99/git-assistant.git
@@ -37,18 +45,16 @@ cd git-assistant
 open "dist/Git Assistant.app"
 ```
 
-首次打开时，按 **⌘O** 选择本地仓库，或把多个项目文件夹拖进窗口。选中项目后，按 **⌘B** 预览分支，按 **⌘2** 查看统计。
-
-**制作安装包**
-
-在上一步的项目目录中运行以下命令，把磁盘映像里的 **Git Assistant** 拖入「应用程序」。
+如需生成 DMG，在同一项目目录中运行以下命令。
 
 ```bash
 ./Scripts/make-dmg.sh
 open "dist/Git Assistant-1.7.1.dmg"
 ```
 
-构建产物保存在 `dist/`。应用使用本地临时签名，未经 Apple 公证。
+构建产物保存在 `dist/`。
+
+</details>
 
 ## 跨项目导出
 
