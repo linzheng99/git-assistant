@@ -132,6 +132,25 @@ enum Verification {
         loginStatus = enabled ? .enabled : .notRegistered
     }, openSettings:{ openedSettings = true })
 
+    static func sendKey(_ main:MainWindow, _ text:String, code:UInt16, flags:NSEvent.ModifierFlags) {
+        guard let event = NSEvent.keyEvent(with:.keyDown, location:.zero, modifierFlags:flags,
+                                         timestamp:ProcessInfo.processInfo.systemUptime,
+                                         windowNumber:main.window.windowNumber, context:nil,
+                                         characters:text, charactersIgnoringModifiers:text, isARepeat:false,
+                                         keyCode:code) else { fail("Cannot create shortcut event") }
+        NSApp.sendEvent(event)
+    }
+
+    static func readShortcuts(_ url:URL) -> Shortcuts {
+        let menu = NSMenu(), group = NSMenu()
+        menu.addItem(NSMenuItem())
+        menu.items[0].submenu = group
+        for (command,key) in [(AppCommand.find,"f"),(.settings,",")] {
+            let item = group.addItem(withTitle:command.rawValue,action:nil,keyEquivalent:key)
+            item.identifier = NSUserInterfaceItemIdentifier(command.rawValue)
+        }
+        return Shortcuts(menu:menu,status:NSMenu(),file:url)
+    }
     static func checkSettings(_ main:MainWindow) async throws {
         guard let menu = NSApp.mainMenu?.items.first?.submenu,
               let item = menu.items.first(where: { $0.keyEquivalent == "," }) else {
@@ -146,16 +165,170 @@ enum Verification {
         }
         require(view.toggle.isEnabled && view.toggle.state == .off && loginStatus == .notRegistered,
                 "Launch at login starts off for an unregistered app")
+        let labels = view.subviews.compactMap { ($0 as? NSTextField)?.stringValue ?? ($0 as? ActionButton)?.title }
+        require(["常用快捷键","添加项目","搜索项目","选择分支","刷新项目","上一个项目","下一个项目",
+                 "提交记录","提交统计","在终端打开","在编辑器打开","设置","退出 Git Assistant",
+                 "⌘O","⌘F","⌘B","⌘R","⌘[","⌘]","⌘1","⌘2","⌘T","⌘E","⌘,","⌘Q"].allSatisfy(labels.contains),
+                "Settings lists the twelve main menu shortcuts")
         require(view.done.nextKeyView === view.toggle && view.toggle.nextKeyView === view.manage,
                 "Settings keyboard navigation stays in the dialog")
+        let buttons = view.subviews.compactMap { $0 as? ActionButton }
+        guard let find = buttons.first(where:{ $0.identifier?.rawValue == "修改搜索项目快捷键" }),
+              let search = NSApp.mainMenu?.items.flatMap({ $0.submenu?.items ?? [] }).first(where:{ $0.title == "搜索项目" })
+        else { fail("Missing editable search shortcut") }
+        find.performClick(nil)
+        sendKey(main,"K",code:40,flags:[.command,.shift])
+        require(find.title == "⇧⌘K" && search.keyEquivalent.lowercased() == "k" &&
+                search.keyEquivalentModifierMask.contains([.shift,.command]),
+                "Record a shortcut and update the application menu immediately")
+        find.performClick(nil)
+        func warning(_ phrase:String) -> Bool {
+            view.subviews.contains { ($0 as? NSTextField)?.stringValue.contains(phrase) == true &&
+                ($0 as? NSTextField)?.textColor == Ink.pink }
+        }
+        sendKey(main,"t",code:17,flags:.command)
+        require(warning("在终端打开") && search.keyEquivalent.lowercased() == "k",
+                "Conflicting app shortcut identifies its owner without replacing the original")
+        try await shot(main,"23-Shortcut")
+        sendKey(main,"c",code:8,flags:.command)
+        require(warning("拷贝"),"Protect editing shortcuts")
+        sendKey(main,"Z",code:6,flags:[.command,.shift])
+        require(warning("重做"),"Protect menu items using uppercase key equivalents")
+        sendKey(main,"#",code:20,flags:[.command,.shift])
+        require(warning("系统快捷键"),"Do not accept system screenshot shortcuts")
+        sendKey(main,"k",code:40,flags:[])
+        require(warning("组合"),"Reject unmodified typing")
+        sendKey(main,"\u{1b}",code:53,flags:[])
+        require(main.dialog === view && find.title == "⇧⌘K","Escape only cancels key recording")
+        let shortcutFile = root.appendingPathComponent("shortcuts.json")
+        require(FileManager.default.fileExists(atPath:shortcutFile.path) &&
+                main.sidebar.search.toolTip?.contains("⇧⌘K") == true,
+                "Save a shortcut to disk and refresh its tooltip")
+        guard let settings = buttons.first(where:{ $0.identifier?.rawValue == "修改设置快捷键" }),
+              let delegate = NSApp.delegate as? AssistantDelegate else { fail("Missing settings shortcut") }
+        settings.performClick(nil)
+        sendKey(main,"K",code:40,flags:[.command,.shift])
+        require(warning("搜索项目"),"Name the owner when two customized shortcuts conflict")
+        sendKey(main,"f",code:3,flags:.command)
+        let reused = readShortcuts(shortcutFile)
+        require(reused[.settings] == "⌘F" && reused[.find] == "⇧⌘K","Reload reassigned defaults from disk")
+        settings.performClick(nil)
+        sendKey(main,"p",code:35,flags:[.option,.command])
+        require(Shortcut(delegate.statusMenu.items[1]).label == "⌥⌘P" && main.sidebar.settings.toolTip?.contains("⌥⌘P") == true,
+                "Settings shortcut stays in sync with the squirrel menu and sidebar")
+        let restored = readShortcuts(shortcutFile)
+        require(restored[.settings] == "⌥⌘P" && restored[.find] == "⇧⌘K","Restart restores both custom shortcuts")
+        let unwritable = readShortcuts(shortcutFile.appendingPathComponent("unwritable.json"))
+        require(unwritable.save(restored.overrides) != nil && unwritable[.find] == "⌘F",
+                "A write failure keeps the previous key mapping")
+        find.performClick(nil)
+        main.activation(false)
+        require(find.title == "⇧⌘K","Deactivating cancels shortcut recording")
+        main.activation(true)
+        guard let quit = buttons.first(where:{ $0.identifier?.rawValue == "修改退出 Git Assistant快捷键" }),
+              let appQuit = menu.items.first(where:{ $0.appCommand == .quit }),
+              let statusQuit = delegate.statusMenu.items.first(where:{ $0.appCommand == .quit })
+        else { fail("Missing editable quit shortcut") }
+        quit.performClick(nil)
+        sendKey(main,"q",code:12,flags:[.command,.control])
+        require(warning("系统快捷键"),"Protect the system lock screen shortcut")
+        sendKey(main,"q",code:12,flags:[.option,.command])
+        require(quit.title == "⌥⌘Q" && Shortcut(appQuit).label == "⌥⌘Q" && Shortcut(statusQuit).label == "⌥⌘Q",
+                "Update the application and squirrel quit shortcuts together")
+        view.done.performClick(nil)
+        require(main.dialog == nil, "Done closes settings")
+        main.window.makeFirstResponder(nil)
+        sendKey(main,"f",code:3,flags:.command)
+        require(main.sidebar.search.input.currentEditor() == nil,"Old shortcut no longer triggers search")
+        sendKey(main,"K",code:40,flags:[.command,.shift])
+        require(main.sidebar.search.input.currentEditor() != nil,"New shortcut routes the event to project search")
+        sendKey(main,"p",code:35,flags:[.option,.command])
+        guard let changed = main.dialog as? SettingsView else { fail("Remapped settings shortcut failed") }
+        guard let reset = changed.subviews.compactMap({ $0 as? ActionButton }).first(where:{
+            $0.identifier?.rawValue == "恢复默认"
+        }) else { fail("Missing reset shortcut button") }
+        reset.performClick(nil)
+        require(Shortcut(search).label == "⌘F" && Shortcut(delegate.statusMenu.items[1]).label == "⌘,",
+                "Restore shortcuts across both menus")
+        reset.performClick(nil)
+        require(Shortcut(search).label == "⇧⌘K" && Shortcut(item).label == "⌥⌘P","Undo an accidental reset")
+        guard let punctuation = changed.subviews.compactMap({ $0 as? ActionButton }).first(where:{
+            $0.identifier?.rawValue == "修改搜索项目快捷键"
+        }) else { fail("Missing shortcut for punctuation test") }
+        punctuation.performClick(nil)
+        sendKey(main,":",code:41,flags:[.command,.shift])
+        require(punctuation.title == "⇧⌘;" && search.keyEquivalent == ":" &&
+                readShortcuts(shortcutFile)[.find] == "⇧⌘;","Keep shifted punctuation when recording and reloading")
+        changed.done.performClick(nil)
+        main.window.makeFirstResponder(nil)
+        sendKey(main,":",code:41,flags:[.command,.shift])
+        require(main.sidebar.search.input.currentEditor() != nil,"Shifted punctuation triggers the new command")
+        for (flags,expected) in [(NSEvent.ModifierFlags.control,"⌃K"),(.option,"⌥K")] {
+            sendKey(main,"p",code:35,flags:[.option,.command])
+            guard let dialog = main.dialog as? SettingsView,
+                  let key = dialog.subviews.compactMap({ $0 as? ActionButton }).first(where:{
+                      $0.identifier?.rawValue == "修改搜索项目快捷键"
+                  }) else { fail("Reopen settings for \(expected)") }
+            key.performClick(nil)
+            sendKey(main,"k",code:40,flags:flags)
+            require(key.title == expected,"Record \(expected) without Command")
+            dialog.done.performClick(nil)
+            main.window.makeFirstResponder(nil)
+            sendKey(main,"k",code:40,flags:flags)
+            require(main.sidebar.search.input.currentEditor() != nil,"Use \(expected) without Command")
+        }
+        sendKey(main,"p",code:35,flags:[.option,.command])
+        guard let changed = main.dialog as? SettingsView,
+              let reset = changed.subviews.compactMap({ $0 as? ActionButton }).first(where:{
+                  $0.identifier?.rawValue == "恢复默认"
+              }) else { fail("Missing reset after using punctuation") }
+        reset.performClick(nil)
+        require(readShortcuts(shortcutFile).overrides.isEmpty && Shortcut(appQuit).label == "⌘Q" &&
+                Shortcut(statusQuit).label == "⌘Q","Restore defaults permanently")
+        changed.done.performClick(nil)
+        sendKey(main,",",code:43,flags:.command)
+        guard let view = main.dialog as? SettingsView else { fail("Restored settings shortcut failed") }
         view.toggle.performClick(nil)
         require(loginStatus == .enabled && view.toggle.state == .on, "Enable launch at login")
+        let terminals = view.applicationMenu(.terminal)
+        let editors = view.applicationMenu(.editor)
+        require(terminals.items.first?.state == .on && terminals.items.first?.title == "终端" &&
+                terminals.items.last?.title == "选择其他应用…" && editors.items.last?.title == "选择其他应用…",
+                "Choose default apps before adding any projects")
+        if let target = terminals.items.first(where:{ $0.title == "iTerm2" }) {
+            terminals.performActionForItem(at:terminals.index(of:target))
+            let saved = try Library.load(from:file)
+            require(saved.terminal == target.toolTip && saved.editor == nil && main.dialog === view &&
+                    view.applicationMenu(.terminal).items.filter { $0.state == .on }.map(\.title) == ["iTerm2"] &&
+                    main.dash.terminal.toolTip?.contains("iTerm2") == true,
+                    "Persist the terminal choice and synchronize the toolbar without closing settings")
+        }
+        if let target = main.apps.editor.candidates.last, let index = editors.items.firstIndex(where:{ $0.toolTip == target.url.path }) {
+            let terminal = main.apps.terminal.current
+            editors.performActionForItem(at:index)
+            let saved = try Library.load(from:file)
+            require(saved.editor == target.url.path && main.apps.editor.current == target && main.apps.terminal.current == terminal,
+                    "An editor preference stays independent from the terminal preference")
+            view.applicationMenu(.editor).performActionForItem(at:0)
+        }
         try await shot(main,"13-Settings")
         let center = view.convert(view.bounds, to: main.window.contentView)
         require(abs(center.midX - main.window.contentView!.bounds.midX) < 1 &&
                 abs(center.midY - main.window.contentView!.bounds.midY) < 1, "Settings centered over the workspace")
+        let original = main.window.frame
+        main.window.setContentSize(main.window.minSize)
+        await delay()
+        require(view.superview?.bounds.contains(view.frame) == true && view.subviews.allSatisfy { view.bounds.contains($0.frame) },
+                "All settings fit the smallest window")
+        main.window.setFrame(original,display:true)
+        view.applicationMenu(.terminal).performActionForItem(at:0)
+        editors.performActionForItem(at:editors.items.count-1)
+        await until("Settings can choose a custom application") { main.window.attachedSheet is NSOpenPanel }
+        guard let panel = main.window.attachedSheet as? NSOpenPanel else { fail("Missing application panel") }
+        require(panel.prompt == "选择","The settings application picker only saves the preference")
+        panel.cancel(nil)
+        await until("Cancel the picker without dismissing settings") { main.window.attachedSheet == nil && main.dialog === view }
         view.done.performClick(nil)
-        require(main.dialog == nil, "Done closes settings")
         await delay()
         main.sidebar.settings.performClick(nil)
         await delay(360)
@@ -589,6 +762,8 @@ enum Verification {
         try await shot(main,"00-Welcome")
         await checkStatusItem(main)
         try await checkSettings(main)
+        require(routed.isEmpty,"Settings never open a project or an external app")
+        if ProcessInfo.processInfo.environment["GA_SETTINGS_ONLY"] == "1" { return }
         main.importFolders(urls + [urls[0].appendingPathComponent("src")])
         await until("Batch add, resolve root, deduplicate and load status") {
             model.rows.count == 5 && model.snapshot != nil && model.activity != nil && !model.pageLoading
@@ -648,11 +823,30 @@ enum Verification {
             let restored = try Library.load(from:file)
             require(restored.terminal == iTermPath,"Save the selected terminal across launches")
             dash.terminal.performClick(nil)
-            guard let menu = NSApp.mainMenu?.items.compactMap(\.submenu).first(where:{ $0.title == "项目" }),
-                  let shortcut = menu.items.first(where:{ $0.keyEquivalent == "t" }) else { fail("Missing terminal command") }
-            menu.performActionForItem(at:menu.index(of:shortcut))
+            require(routed.count == count+2 && routed.last?.1.path == iTermPath,
+                    "Toolbar opens the selected terminal after choosing a project")
+            sendKey(main,"t",code:17,flags:.command)
             require(routed.count == count+3 && routed.suffix(2).allSatisfy { $0.1.path == iTermPath && $0.0.path == urls[0].path },
                     "Toolbar and Command-T both use the selected terminal")
+            sendKey(main,",",code:43,flags:.command)
+            guard let settings = main.dialog as? SettingsView,
+                  let terminalKey = settings.subviews.compactMap({ $0 as? ActionButton }).first(where:{
+                      $0.identifier?.rawValue == "修改在终端打开快捷键"
+                  }) else { fail("Missing terminal shortcut for a loaded project") }
+            terminalKey.performClick(nil)
+            sendKey(main,"T",code:17,flags:[.command,.shift])
+            require(terminalKey.title == "⇧⌘T" && dash.terminal.toolTip?.contains("⇧⌘T") == true &&
+                    dash.terminal.toolTip?.contains("iTerm2") == true && routed.count == count+3,
+                    "Remap the terminal key without launching it or changing the chosen app")
+            settings.done.performClick(nil)
+            sendKey(main,"t",code:17,flags:.command)
+            require(routed.count == count+3,"The old terminal shortcut is released")
+            sendKey(main,"T",code:17,flags:[.command,.shift])
+            require(routed.count == count+4 && routed.last?.1.path == iTermPath && routed.last?.0.path == urls[0].path,
+                    "The customized shortcut sends the selected project to iTerm2 once")
+            require(main.shortcuts.save([:]) == nil && main.shortcuts[.terminal] == "⌘T" &&
+                    dash.terminal.toolTip?.hasSuffix("  ⌘T") == true,
+                    "Return the terminal shortcut to its default")
             dash.applicationMenu(.terminal).performActionForItem(at:0)
             require(routed.last?.1.lastPathComponent == "Terminal.app","Switch back to macOS Terminal")
             dash.chooseApplication(URL(fileURLWithPath:iTermPath,isDirectory:true),for:.terminal)
