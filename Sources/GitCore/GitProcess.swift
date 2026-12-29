@@ -1,6 +1,7 @@
 import Foundation
 
 public struct GitError: LocalizedError, Sendable {
+    static let outputLimit: Int32 = -2
     public let message: String
     public let detail: String
     public let code: Int32
@@ -35,6 +36,40 @@ extension Data {
     var line: String { last == 10 ? dropLast().utf8String : utf8String }
 }
 
+/// One serial worker operation may launch several Git processes. Cancelling the
+/// operation also interrupts its current read and skips any subsequent reads.
+public final class GitReadCancellation: @unchecked Sendable {
+    @TaskLocal static var current: GitReadCancellation?
+    private let lock = NSLock()
+    private var cancelled = false
+    private var running: Process?
+
+    public init() {}
+
+    public func perform<T>(_ body: () throws -> T) throws -> T {
+        try check()
+        return try Self.$current.withValue(self, operation: body)
+    }
+
+    public func cancel() {
+        lock.lock(); defer { lock.unlock() }
+        cancelled = true
+        if let running, running.isRunning { running.terminate() }
+    }
+
+    func check() throws {
+        lock.lock(); defer { lock.unlock() }
+        if cancelled { throw CancellationError() }
+    }
+
+    func track(_ process: Process?) {
+        lock.lock(); defer { lock.unlock() }
+        running = process
+        // Cancellation may have arrived between the check and Process.run().
+        if cancelled, let process, process.isRunning { process.terminate() }
+    }
+}
+
 enum GitProcess {
     static func run(in root: URL, _ args: [String], write: Bool = false, limit: Int = 64 << 20) throws -> Data {
         let process = Process(), stdout = Pipe(), stderr = Pipe()
@@ -55,8 +90,12 @@ enum GitProcess {
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = stdout
         process.standardError = stderr
+        let token = write ? nil : GitReadCancellation.current
+        try token?.check()
         do { try process.run() }
         catch { throw GitError("无法启动系统 Git，请检查项目路径和命令行工具。", detail: error.localizedDescription) }
+        token?.track(process)
+        defer { token?.track(nil) }
 
         let diagnostic = StreamBuffer(), output = StreamBuffer()
         let finished = DispatchGroup()
@@ -72,6 +111,7 @@ enum GitProcess {
         process.waitUntilExit()
         watchdog.cancel()
         finished.wait()
+        try token?.check()
 
         guard process.terminationStatus == 0 else {
             let detail = diagnostic.data.utf8String.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -83,7 +123,7 @@ enum GitProcess {
             }
             throw GitError(write ? "Git 未能完成分支切换。" : "Git 读取失败。", detail: detail, code: process.terminationStatus)
         }
-        if output.exceeded { throw GitError("仓库返回的数据量过大，请缩小查询范围。") }
+        if output.exceeded { throw GitError("仓库返回的数据量过大，请缩小查询范围。", code: GitError.outputLimit) }
         return output.data
     }
 }

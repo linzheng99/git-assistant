@@ -45,6 +45,18 @@ final class RepositoryTests: XCTestCase {
         try Data(text.utf8).write(to: project.appendingPathComponent(path))
     }
 
+    func testCancelledReadStopsGitAndLeavesOtherRequestsUsable() throws {
+        let repo = try Repository.open(project)
+        let token = GitReadCancellation()
+        XCTAssertThrowsError(try token.perform {
+            _ = try repo.status()
+            token.cancel()
+            _ = try repo.status()
+        }) { XCTAssertTrue($0 is CancellationError) }
+        XCTAssertThrowsError(try token.perform { try repo.status() }) { XCTAssertTrue($0 is CancellationError) }
+        XCTAssertEqual(try repo.status().branch, "develop")
+    }
+
     func testOpenResolvesProjectRootAndRejectsOrdinaryFolder() throws {
         let sub = project.appendingPathComponent("src")
         try fm.createDirectory(at: sub, withIntermediateDirectories: true)
