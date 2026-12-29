@@ -64,13 +64,28 @@ public struct CommitExport: Sendable {
         return formatter
     }
 
-    public var filename: String {
-        let suffix = "_\(start)_\(end).txt"
+    public var filename: String { filename(extension: "txt") }
+    public var workbookFilename: String { filename(extension: "xlsx") }
+
+    private func filename(extension ext: String) -> String {
+        let suffix = "_\(start)_\(end).\(ext)"
         let separators = CharacterSet(charactersIn: "/:\\").union(.controlCharacters)
         var name = project.components(separatedBy: separators).joined(separator: "-")
             .trimmingCharacters(in: CharacterSet(charactersIn: ".").union(.whitespaces))
         while name.utf8.count + suffix.utf8.count > 255 { name.removeLast() }
         return (name.isEmpty ? "提交记录" : name) + suffix
+    }
+
+    public var workbook: CommitWorkbook {
+        switch selection {
+        case let .single(branch, email, records):
+            let group = ProjectCommits(path: "", name: project, email: email, records: records)
+            return CommitWorkbook(project: project, branch: Self.field(branch), mineOnly: email != nil,
+                                  start: start, end: end, timeZone: timeZone, projects: [group])
+        case let .grouped(projects, mineOnly):
+            return CommitWorkbook(project: project, branch: "全部本地分支", mineOnly: mineOnly,
+                                  start: start, end: end, timeZone: timeZone, projects: projects)
+        }
     }
 
     public func text() -> String {
