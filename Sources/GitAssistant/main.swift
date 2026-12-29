@@ -39,18 +39,16 @@ final class AssistantDelegate: NSObject, NSApplicationDelegate, NSMenuItemValida
     }
     func applicationDidBecomeActive(_ notification:Notification) { main?.activation(true) }
     func applicationDidResignActive(_ notification:Notification) { main?.activation(false) }
+    func applicationDidHide(_ notification:Notification) { main?.suspendReads() }
+    func applicationDidUnhide(_ notification:Notification) {
+        if main.window.isVisible && !main.window.isMiniaturized { main.model.resumeReads() }
+    }
     private func showWindow() {
         guard let main else { return }
         if NSApp.isHidden { NSApp.unhide(nil) }
-        let closedWhileActive = !main.window.isVisible && !main.window.isMiniaturized && NSApp.isActive
         if main.window.isMiniaturized { main.window.deminiaturize(nil) }
         main.show()
         NSApp.activate(ignoringOtherApps:true)
-        // Reopening a closed window in an active app skips the usual activation refresh.
-        if closedWhileActive {
-            main.model.updateCalendar()
-            main.model.refresh(all:true)
-        }
     }
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool) -> Bool {
         showWindow()
@@ -61,7 +59,7 @@ final class AssistantDelegate: NSObject, NSApplicationDelegate, NSMenuItemValida
         guard main?.model.blocksActions != true else { NSSound.beep(); return .terminateCancel }
         return .terminateNow
     }
-    func applicationWillTerminate(_ notification:Notification) { main?.monitor.stop() }
+    func applicationWillTerminate(_ notification:Notification) { main?.suspendReads() }
 
     private func makeMenus() {
         let bar = NSMenu()

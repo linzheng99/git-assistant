@@ -191,8 +191,10 @@ enum Verification {
         ], "Squirrel status button and secondary menu")
         main.window.performClose(nil)
         await until("Close window while app stays available") { !main.window.isVisible }
+        require(main.model.readsSuspended, "Closing the client suspends Git reads")
         button.performClick(nil)
         await until("Click squirrel to reopen window") { main.window.isVisible && NSApp.isActive }
+        require(!main.model.readsSuspended, "Reopening the client resumes Git reads")
         button.performClick(nil)
         await until("Click squirrel again to hide client") { NSApp.isHidden }
         button.performClick(nil)
@@ -334,8 +336,12 @@ enum Verification {
         button.performClick(nil)
         await until("Hide the client with a dialog open") { NSApp.isHidden && !NSApp.isActive }
         await delay()
+        model.refresh(all:true,force:true)
+        require(model.readsSuspended && !model.isReading && !model.rangeLoading,
+                "A hidden client suspends reads even when a refresh arrives")
         button.performClick(nil)
         await until("Restore the client with its open dialog") { main.window.isVisible && NSApp.isActive && !NSApp.isHidden }
+        require(!model.readsSuspended, "Showing the client enables range queries again")
         require(main.dialog === picker && picker.rows.map(\.state) == [.off,.on,.on,.off,.off],
                 "Keep pending project checks when toggling the squirrel")
         try await shot(main,"18-ProjectPicker")

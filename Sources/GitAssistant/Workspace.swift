@@ -45,6 +45,7 @@ final class Workspace {
     private(set) var isSwitching = false
     private(set) var isAdding = false
     private(set) var isReading = false
+    private(set) var readsSuspended = false
     private(set) var displayStats = false
     private(set) var period = Period.day
     private(set) var customRange: DateInterval?
@@ -72,6 +73,29 @@ final class Workspace {
         self.file = file
         memoryPressure.setEventHandler { [cache] in cache.removeAll() }
         memoryPressure.resume()
+    }
+
+    func suspendReads() {
+        guard !readsSuspended else { return }
+        readsSuspended = true
+        readTask?.cancel()
+        rowTask?.cancel()
+        historyTask?.cancel()
+        activityTask?.cancel()
+        rangeTask?.cancel()
+        if (pageLoading && history.isEmpty) || (activity == nil && !allProjects) { query = nil }
+        if rangeLoading { loadedRange = nil }
+        isReading = false
+        refreshAgain = false
+        pageLoading = false
+        rangeLoading = false
+    }
+
+    func resumeReads() {
+        guard readsSuspended else { return }
+        readsSuspended = false
+        updateCalendar()
+        refresh(all: true)
     }
 
     var path: String? { allProjects ? nil : library.selected }
@@ -218,7 +242,7 @@ final class Workspace {
     }
 
     func refresh(all: Bool, force: Bool = false) {
-        if isSwitching { return }
+        guard !isSwitching, !readsSuspended else { return }
         if all { scanOtherProjects() }
         if allProjects {
             if force || !isReading { loadProjects(in: statsInterval) }
@@ -259,6 +283,7 @@ final class Workspace {
 
     private func scanOtherProjects(onlyMissing: Bool = false) {
         rowTask?.cancel()
+        guard !readsSuspended else { return }
         let others = library.paths.filter { $0 != path && (!onlyMissing || rows[$0] == nil) }
         rowTask = Task {
             let results = try? await Worker.map(others, parallelism: 2) { item in
@@ -319,7 +344,7 @@ final class Workspace {
     }
 
     private func updateQuery(force: Bool = false) {
-        guard let data = snapshot else { return }
+        guard !readsSuspended, let data = snapshot else { return }
         let request = Query(repo: data.repository, oid: data.revision(preview: preview),
                             email: filteringSelf ? data.email : nil)
         guard force || request != query || historyFailure != nil || activityFailure != nil else {
@@ -346,7 +371,7 @@ final class Workspace {
     }
 
     func loadPage() {
-        guard let query, !pageLoading, history.isEmpty || hasMore else { return }
+        guard !readsSuspended, let query, !pageLoading, history.isEmpty || hasMore else { return }
         let start = history.count
         pageLoading = true
         historyFailure = nil
@@ -425,6 +450,7 @@ final class Workspace {
     }
 
     private func loadRange() {
+        guard !readsSuspended else { return }
         let interval = statsInterval
         guard loadedRange != interval || rangeFailure != nil else { return }
         if allProjects { loadProjects(in: interval); return }

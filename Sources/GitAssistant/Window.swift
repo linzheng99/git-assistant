@@ -169,7 +169,7 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
             started = true
             model.start()
             window.makeFirstResponder(nil)
-        }
+        } else { model.resumeReads() }
         monitorIfVisible()
     }
 
@@ -179,15 +179,20 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
         inForeground = active
         monitorIfVisible()
         if shouldRefresh && started && window.isVisible && !window.isMiniaturized {
+            if model.readsSuspended { model.resumeReads(); return }
             model.updateCalendar()
             model.refresh(all:true)
         }
     }
 
-    func windowWillMiniaturize(_ notification:Notification) { monitor.stop() }
+    func suspendReads() {
+        monitor.stop()
+        model.suspendReads()
+    }
+    func windowWillMiniaturize(_ notification:Notification) { suspendReads() }
     func windowDidDeminiaturize(_ notification:Notification) {
+        model.resumeReads()
         monitorIfVisible()
-        model.refresh(all:true)
     }
     func windowShouldClose(_ sender:NSWindow) -> Bool {
         if dialog != nil { closePopup(); return false }
@@ -196,10 +201,10 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
     }
     func windowWillClose(_ notification:Notification) {
         closePopup()
-        monitor.stop()
+        suspendReads()
     }
     private func monitorIfVisible() {
-        let enabled = inForeground && window.isVisible && !window.isMiniaturized && !model.isSwitching
+        let enabled = inForeground && window.isVisible && !window.isMiniaturized && !model.isSwitching && !model.readsSuspended
         monitor.update(enabled ? model.snapshot : nil)
     }
     private func render() {
