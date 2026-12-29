@@ -6,20 +6,18 @@ final class AssistantDelegate: NSObject, NSApplicationDelegate, NSMenuItemValida
     private var main: MainWindow!
     private(set) var statusItem: NSStatusItem?
     let statusMenu = NSMenu(title:"Git Assistant")
-    private enum Command: Int {
-        case add = 1, refresh, find, branches, terminal, editor, history, stats, previous, next, settings
-        case showWindow, quit
-    }
     func applicationDidFinishLaunching(_ notification:Notification) {
         NSApp.appearance = NSAppearance(named:.darkAqua)
-        makeMenus()
         #if GA_VERIFY
-        main = MainWindow(file:Verification.file,loginItem:Verification.loginItem)
+        let file = Verification.file
+        let loginItem = Verification.loginItem
         #else
         let file = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
             .appendingPathComponent("Git Assistant",isDirectory:true).appendingPathComponent("projects.json")
-        main = MainWindow(file:file)
+        let loginItem = LoginItem()
         #endif
+        let shortcuts = makeMenus(file:file.deletingLastPathComponent().appendingPathComponent("shortcuts.json"))
+        main = MainWindow(file:file,shortcuts:shortcuts,loginItem:loginItem)
         main.show()
         NSApp.activate(ignoringOtherApps:true)
         let center = NotificationCenter.default
@@ -64,7 +62,7 @@ final class AssistantDelegate: NSObject, NSApplicationDelegate, NSMenuItemValida
     }
     func applicationWillTerminate(_ notification:Notification) { main?.suspendReads() }
 
-    private func makeMenus() {
+    private func makeMenus(file shortcutFile:URL) -> Shortcuts {
         let bar = NSMenu()
         func group(_ name:String) -> NSMenu {
             let item = NSMenuItem()
@@ -73,11 +71,9 @@ final class AssistantDelegate: NSObject, NSApplicationDelegate, NSMenuItemValida
             item.submenu = menu
             return menu
         }
-        func command(_ menu:NSMenu,_ name:String,_ key:String,_ command:Command,
-                     _ modifiers:NSEvent.ModifierFlags = [.command]) {
+        func command(_ menu:NSMenu,_ name:String,_ key:String,_ command:AppCommand) {
             let item = menu.addItem(withTitle:name,action:#selector(performCommand(_:)),keyEquivalent:key)
-            item.tag = command.rawValue
-            item.keyEquivalentModifierMask = modifiers
+            item.identifier = NSUserInterfaceItemIdentifier(command.rawValue)
             item.target = self
         }
         let app = group("Git Assistant")
@@ -91,6 +87,7 @@ final class AssistantDelegate: NSObject, NSApplicationDelegate, NSMenuItemValida
         app.addItem(withTitle:"显示全部",action:#selector(NSApplication.unhideAllApplications(_:)),keyEquivalent:"")
         app.addItem(.separator())
         app.addItem(withTitle:"退出 Git Assistant",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
+            .identifier = NSUserInterfaceItemIdentifier(AppCommand.quit.rawValue)
 
         let file = group("项目")
         command(file,"添加项目…","o",.add)
@@ -138,6 +135,7 @@ final class AssistantDelegate: NSObject, NSApplicationDelegate, NSMenuItemValida
         item.button?.action = #selector(statusClicked(_:))
         item.button?.sendAction(on:[.leftMouseUp,.rightMouseUp])
         statusItem = item
+        return Shortcuts(menu:bar,status:statusMenu,file:shortcutFile)
     }
 
     @objc private func statusClicked(_ button:NSStatusBarButton) {
@@ -203,7 +201,7 @@ final class AssistantDelegate: NSObject, NSApplicationDelegate, NSMenuItemValida
     }
 
     func validateMenuItem(_ item:NSMenuItem) -> Bool {
-        guard let main, let command = Command(rawValue:item.tag) else { return false }
+        guard let main, let command = item.appCommand else { return false }
         if command == .showWindow { return true }
         guard !main.model.blocksActions else { return false }
         if command == .quit { return true }
@@ -217,7 +215,7 @@ final class AssistantDelegate: NSObject, NSApplicationDelegate, NSMenuItemValida
         }
     }
     @objc private func performCommand(_ sender:NSMenuItem) {
-        guard validateMenuItem(sender), let command = Command(rawValue:sender.tag) else { return }
+        guard validateMenuItem(sender), let command = sender.appCommand else { return }
         if command != .branches && command != .showWindow { main.closePopup() }
         switch command {
         case .showWindow: showWindow()

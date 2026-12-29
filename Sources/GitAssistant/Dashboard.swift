@@ -70,7 +70,6 @@ final class Dashboard: Surface {
         goBack.hoverRadius = 16
         goForward.hoverRadius = 16
         refresh.symbol("arrow.clockwise",size:17,color:Ink.text)
-        refresh.toolTip = "刷新全部项目  ⌘R"
         refresh.hoverRadius = 17
         refresh.handler = { [weak model] in model?.refresh(all:true,force:true) }
         start.handler = { [weak self] in
@@ -289,14 +288,12 @@ final class Dashboard: Surface {
             filter.toolTip = "按各项目的 Git 作者邮箱筛选"
             return
         }
-        for (kind,button,key) in [(AppKind.terminal,terminal,"T"),(.editor,editor,"E")] {
+        for (kind,button) in [(AppKind.terminal,terminal),(.editor,editor)] {
             let name = apps[kind].current?.name ?? kind.rawValue
             button.setLabel("使用 \(name) 打开项目")
-            button.toolTip = "用 \(name) 打开项目根目录  ⌘\(key)"
             button.needsDisplay = true
         }
         branchName = snapshot.state.title.oneLine
-        branch.toolTip = "当前工作分支 · \(branchName)  ⌘B"
         branch.setLabel("当前工作分支 \(branchName)，选择分支")
         branch.needsDisplay = true
         let count = snapshot.state.changes.count
@@ -310,6 +307,14 @@ final class Dashboard: Surface {
         statsTab.setAccessibilityValue(showStats ? "已选中" : "")
         historyTab.needsDisplay = true
         statsTab.needsDisplay = true
+    }
+    func updateShortcutHints(_ keys:Shortcuts) {
+        refresh.toolTip = "刷新全部项目  \(keys[.refresh])"
+        historyTab.toolTip = "提交记录  \(keys[.history])"
+        statsTab.toolTip = "提交统计  \(keys[.stats])"
+        branch.toolTip = "当前工作分支 · \(branchName)  \(keys[.branches])"
+        terminal.toolTip = "用 \(apps.terminal.current?.name ?? "终端") 打开项目根目录  \(keys[.terminal])"
+        editor.toolTip = "用 \(apps.editor.current?.name ?? "编辑器") 打开项目根目录  \(keys[.editor])"
     }
     override func layout() {
         super.layout()

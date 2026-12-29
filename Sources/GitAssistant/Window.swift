@@ -103,6 +103,7 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
     let root: WorkspaceView
     let model: Workspace
     let apps: ExternalApps
+    let shortcuts: Shortcuts
     private let loginItem: LoginItem
     let monitor = ProjectMonitor()
     var sidebar: Sidebar { root.sidebar }
@@ -119,11 +120,12 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
     var exportDestination: (String) -> URL? = { _ in nil }
     #endif
 
-    init(file:URL, loginItem:LoginItem = LoginItem()) {
+    init(file:URL, shortcuts:Shortcuts, loginItem:LoginItem = LoginItem()) {
         let model = Workspace(file:file)
         let apps = ExternalApps()
         self.model = model
         self.apps = apps
+        self.shortcuts = shortcuts
         self.loginItem = loginItem
         root = WorkspaceView(model:model,apps:apps)
         window = WorkspaceWindow(contentRect:root.bounds,styleMask:[.titled,.resizable,.closable,.miniaturizable,.fullSizeContentView],
@@ -159,6 +161,8 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
         model.onUpdate = { [weak self] in self?.render() }
         model.onError = { [weak self] title,message in self?.report(title,message) }
         apps.report = model.onError
+        shortcuts.onChange = { [weak self] in self?.updateShortcutHints() }
+        updateShortcutHints()
         model.confirm = { [weak self] plan in await self?.confirm(plan) ?? false }
         monitor.refresh = { [weak self] in self?.model.refresh(all:false) }
     }
@@ -207,6 +211,14 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
         let enabled = inForeground && window.isVisible && !window.isMiniaturized && !model.isSwitching && !model.readsSuspended
         monitor.update(enabled ? model.snapshot : nil)
     }
+    private func updateShortcutHints() {
+        sidebar.plus.toolTip = "添加项目  \(shortcuts[.add])"
+        sidebar.add.toolTip = sidebar.plus.toolTip
+        sidebar.settings.toolTip = "设置  \(shortcuts[.settings])"
+        sidebar.search.toolTip = "搜索项目  \(shortcuts[.find])"
+        sidebar.search.input.toolTip = sidebar.search.toolTip
+        dash.updateShortcutHints(shortcuts)
+    }
     private func render() {
         if popover != nil || dialog != nil, settingsView == nil,
            popupProject != model.path || (model.snapshot == nil && !model.allProjects) || model.blocksActions {
@@ -214,6 +226,7 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
         }
         sidebar.update()
         dash.update()
+        dash.updateShortcutHints(shortcuts)
         monitorIfVisible()
         if !model.isSwitching { presentNext() }
     }

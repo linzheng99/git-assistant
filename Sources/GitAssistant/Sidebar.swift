@@ -98,10 +98,8 @@ final class Sidebar: Surface {
             Draw.text("全部项目统计",box(44,0,r.width-50,r.height),Fonts.ui(14,.semibold),.white)
         }
         plus.symbol("plus", size: 14, color: Ink.body)
-        plus.toolTip = "添加项目  ⌘O"
         plus.handler = { [weak self] in self?.onAdd() }
         settings.symbol("gearshape", size: 19, color: Ink.text)
-        settings.toolTip = "设置  ⌘,"
         add.handler = { [weak self] in self?.onAdd() }
         add.renderer = { r, _ in
             Draw.icon("plus", box(13,r.midY-8,16,16), Ink.text)
