@@ -9,3 +9,6 @@ xcuserdata/
 /Docs/Design/
 /Docs/*.log
 /Resources/Fonts/
+
+# Keep new screenshots out of bulk adds. Tracked examples still receive updates.
+/Docs/Preview/*
