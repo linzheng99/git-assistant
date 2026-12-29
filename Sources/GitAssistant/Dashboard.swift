@@ -411,8 +411,14 @@ final class Dashboard: Surface {
             Draw.text(model.isSwitching ? "正在切换分支…" : "正在读取 \(projectTitle)…",bounds.insetBy(dx:26,dy:0),Fonts.ui(15),Ink.muted,.center)
             return
         }
-        if model.problem == nil { Draw.logo(box(m-35,y-114,70,70)) }
-        else { Draw.icon("folder.badge.questionmark",box(m-30,y-110,60,60),Ink.accent) }
+        if model.problem == nil {
+            let center = NSPoint(x:m,y:y-79)
+            let glow = NSGradient(starting:Ink.brand.withAlphaComponent(0.18),ending:Ink.brand.withAlphaComponent(0))
+            glow?.draw(fromCenter:center,radius:0,toCenter:center,radius:82,options:[])
+            Draw.logo(box(m-35,y-114,70,70))
+        } else {
+            Draw.icon("folder.badge.questionmark",box(m-30,y-110,60,60),Ink.accent)
+        }
         let title = model.problem == nil ? "添加第一个 Git 项目" : "无法读取 \(projectTitle)"
         Draw.text(title,box(32,y-30,bounds.width-64,37),Fonts.ui(22,.semibold),Ink.text,.center)
         let subtitle = model.problem?.oneLine ?? "选择本地仓库，或把项目文件夹拖到这里"

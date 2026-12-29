@@ -26,7 +26,7 @@ class DialogContent: Surface {
         heading.frame = box(x-2,23,bounds.width-x-23,26)
         let caption = NSTextField(labelWithString:subtitle)
         caption.font = Fonts.ui(withLogo ? 12 : 13)
-        caption.textColor = NSColor(0xC1C1C8)
+        caption.textColor = withLogo ? Ink.brand : NSColor(0xC1C1C8)
         caption.frame = box(x-2,withLogo ? 50 : 55,bounds.width-x-23,20)
         addSubview(heading)
         addSubview(caption)

@@ -11,7 +11,7 @@ extension NSColor {
 
 enum Ink {
     static let canvas = NSColor(0x262629)
-    static let sidebar = NSColor(0x262B49)
+    static let sidebarGradient = [NSColor(0x303032), NSColor(0x232325), NSColor(0x1F1F21)]
     static let panel = NSColor(0x323235)
     static let surface = NSColor(0x323235)
     static let button = NSColor(0x38383B)
@@ -20,12 +20,12 @@ enum Ink {
     static let text = NSColor(0xF4F4F6)
     static let body = NSColor(0xD5D5D9)
     static let muted = NSColor(0xB4B4BB)
+    static let brand = NSColor(0xFFB45D)
     static let accent = NSColor(0x63B5FF)
     static let strong = NSColor(0x0A84FF)
     static let selection = NSColor(0x254569)
     static let pink = NSColor(0xFF839D)
     static let good = NSColor(0x74DBA1)
-    static let dark = NSColor(0x10152A)
     static let tiles: [(Int, Int)] = [
         (0x518DFF, 0x3168F3), (0x8B68FF, 0x603EF2), (0x64CC8C, 0x35A978),
         (0xF879A0, 0xE8487B), (0x717BFF, 0x4550F2), (0x41C3D0, 0x2788AC),

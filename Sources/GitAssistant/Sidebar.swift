@@ -195,12 +195,12 @@ final class Sidebar: Surface {
     }
     override func draw(_ dirtyRect: NSRect) {
         let opacity: CGFloat = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ? 1 : 0.86
-        let colors = [0x313960, 0x212340, 0x222E63].map { NSColor($0,alpha:opacity) }
+        let colors = Ink.sidebarGradient.map { $0.withAlphaComponent(opacity) }
         NSGradient(colors:colors)?.draw(in:bounds,angle:90)
         Draw.line(bounds.width-0.5,0,bounds.width-0.5,bounds.height,color:NSColor.black.withAlphaComponent(0.26))
         Draw.logo(box(21,108,46,46))
         Draw.text("Git Assistant", box(79,108,bounds.width-84,26), Fonts.ui(17,.semibold))
-        Draw.text("\(model.library.paths.count) 个本地项目", box(79,134,bounds.width-84,19), Fonts.ui(12), Ink.muted)
+        Draw.text("\(model.library.paths.count) 个本地项目", box(79,134,bounds.width-84,19), Fonts.ui(12), Ink.brand)
         Draw.text("项目", box(23,231,110,26), Fonts.ui(12,.medium), Ink.muted)
         Draw.line(17,bounds.height-59.5,bounds.width-17,bounds.height-59.5,color:NSColor.white.withAlphaComponent(0.13))
     }
