@@ -2,8 +2,8 @@
   <img src="Docs/Preview/Logo.png" width="152" height="152" alt="Git Assistant 金橙色折纸松鼠图标">
   <h1>Git Assistant</h1>
   <p><b>Mac 菜单栏里的 Git 助手，查分支、看改动，把多个仓库的提交整理成一份 Excel 报表。</b></p>
-  <p><a href="#快速开始">快速开始</a> · <a href="#跨项目导出">跨项目导出</a> · <a href="#快捷键">快捷键</a> · <a href="Docs/Guide.md">使用指南</a></p>
-  <a href="Scripts/package.sh"><img src="https://img.shields.io/badge/version-1.6.1-0969da?style=flat-square" alt="版本 1.6.1"></a>
+  <p><a href="#快速开始">快速开始</a> · <a href="#跨项目导出">跨项目导出</a> · <a href="#设置">设置</a> · <a href="#快捷键">快捷键</a> · <a href="Docs/Guide.md">使用指南</a></p>
+  <a href="Scripts/package.sh"><img src="https://img.shields.io/badge/version-1.7.0-0969da?style=flat-square" alt="版本 1.7.0"></a>
   <a href="Package.swift"><img src="https://img.shields.io/badge/macOS-13%2B-24292f?style=flat-square&amp;logo=apple" alt="macOS 13+"></a>
   <a href="Package.swift"><img src="https://img.shields.io/badge/Swift-5.9%2B-f05138?style=flat-square&amp;logo=swift&amp;logoColor=white" alt="Swift 5.9+"></a>
   <a href="https://github.com/linzheng99/git-assistant/stargazers"><img src="https://img.shields.io/github/stars/linzheng99/git-assistant?style=flat-square" alt="GitHub Stars"></a>
@@ -13,7 +13,7 @@
   <img src="Docs/Preview/21-Terminal.png" alt="Git Assistant 项目侧栏、分支、提交趋势和时间线" width="1000">
 </p>
 
-> 💡 点一下菜单栏的小松鼠展开窗口，再点一下收起。按 **⌘,** 可以设置登录 Mac 时自动启动。
+> 💡 点一下菜单栏的小松鼠展开窗口，再点一下收起。右键点松鼠可选「设置」，也可以在应用内按 <kbd>⌘,</kbd> [打开设置](#设置)。
 
 ## 功能
 
@@ -45,7 +45,7 @@ open "dist/Git Assistant.app"
 
 ```bash
 ./Scripts/make-dmg.sh
-open "dist/Git Assistant-1.6.1.dmg"
+open "dist/Git Assistant-1.7.0.dmg"
 ```
 
 构建产物保存在 `dist/`。应用使用本地临时签名，未经 Apple 公证。
@@ -84,11 +84,27 @@ open "dist/Git Assistant-1.6.1.dmg"
 
 应用读取本机已有的 Git 历史，不会自动执行 `git fetch` 或 `git push`。预览分支会保留当前工作区，确认切换时才执行 `git switch`。从侧栏移除项目会保留磁盘上的仓库。[了解分支切换与本地数据](Docs/Guide.md#对项目的影响)
 
+## 设置
+
+点左下角的齿轮，就能在同一页配置开机启动、默认应用和快捷键。还没添加项目也可以先设置。
+
+- **开机自动启动**　开启后，每次登录当前 Mac 账户时都会启动 Git Assistant。需要系统批准时，点「管理登录项」[查看或更改授权](Docs/Guide.md#菜单栏和开机自动启动)。
+- **默认应用**　例如，选好 iTerm2 和 VS Code 后，按 <kbd>⌘T</kbd> 就能在项目根目录打开 iTerm2，按 <kbd>⌘E</kbd> 用 VS Code 打开项目。所有项目共用这两项偏好。
+
+<p align="center">
+  <a href="Docs/Preview/13-Settings.png"><img src="Docs/Preview/13-Settings.png" width="760" alt="Git Assistant 设置页，可管理登录项、选择默认终端和编辑器、修改 12 个快捷键"></a>
+</p>
+
 ## 快捷键
 
-| 按键 | 操作 | 按键 | 操作 |
+下方 12 个快捷键都能修改，只在 Git Assistant 内生效。比如想用 <kbd>⇧⌘K</kbd> 搜索项目，在「常用快捷键」里点「搜索项目」右侧的 <kbd>⌘F</kbd>，再按 <kbd>⇧⌘K</kbd>。新组合会自动保存，菜单和按钮提示也会一起更新。
+
+按 <kbd>Esc</kbd> 可以取消录入。遇到[快捷键冲突](Docs/Preview/23-Shortcut.png)时，原组合会保留。点「恢复默认」可重置全部快捷键，也可以[撤销这次恢复](Docs/Guide.md#自定义快捷键)。
+
+| 默认按键 | 操作 | 默认按键 | 操作 |
 | --- | --- | --- | --- |
 | **⌘O** | 添加项目 | **⌘F** | 搜索项目 |
+| **⌘[** | 上一个项目 | **⌘]** | 下一个项目 |
 | **⌘B** | 选择分支 | **⌘R** | 刷新项目 |
 | **⌘1** | 提交记录 | **⌘2** | 提交统计 |
 | **⌘T** | 在终端打开 | **⌘E** | 在编辑器打开 |
@@ -99,8 +115,9 @@ open "dist/Git Assistant-1.6.1.dmg"
 [GitCore](Sources/GitCore) 负责 Git 读取、分支切换、提交索引和报告生成。[GitAssistant](Sources/GitAssistant) 负责菜单栏与 AppKit 界面。收起或最小化窗口时会暂停后台读取，再次打开时增量更新索引。
 
 ```bash
-swift test                 # 使用临时仓库运行核心测试
-./Scripts/verify-ui.sh     # 验证界面交互、导出文件并生成截图
+swift test                                 # 使用临时仓库运行核心测试
+./Scripts/verify-ui.sh                     # 验证界面交互、导出文件并生成截图
+GA_SETTINGS_ONLY=1 ./Scripts/verify-ui.sh  # 只验证设置页
 ```
 
 界面测试需要已登录的 Mac 图形会话和 `/usr/bin/python3`。本文截图来自测试脚本生成的示例项目。[查看界面复测说明](Docs/Guide.md#界面复测)
