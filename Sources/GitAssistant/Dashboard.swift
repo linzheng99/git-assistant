@@ -280,7 +280,7 @@ final class Dashboard: Surface {
         picker.isHidden = !normal || !showStats
         export.isHidden = !normal || !showStats
         export.isEnabled = model.canExport
-        export.toolTip = model.allProjects ? "按项目分组导出当前筛选的提交（.txt）" : "将当前范围和作者的提交导出为文本文件（.txt）"
+        export.toolTip = model.allProjects ? "按项目分组导出当前筛选的提交（Excel 或 TXT）" : "导出当前范围和作者的提交（Excel 或 TXT）"
         charts.isHidden = !normal || !showStats
         back.isHidden = !normal || model.preview == nil
         let waiting = model.path != nil && model.problem == nil && !normal

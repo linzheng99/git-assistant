@@ -44,10 +44,16 @@ enum Verification {
         }
         fail("Timed out: \(message)")
     }
-    static func preview(_ main:MainWindow) async -> ExportPreview {
+    static func preview(_ main:MainWindow, excel:Bool = false) async -> ExportPreview {
         main.dash.export.performClick(nil)
-        await until("Prepare TXT preview") { (main.dialog as? ExportPreview)?.confirm.isEnabled == true }
-        guard let view = main.dialog as? ExportPreview else { fail("Missing TXT preview") }
+        guard let view = main.dialog as? ExportPreview else { fail("Missing export preview") }
+        require(view.format.selectedSegment == 0 && view.confirm.isEnabled &&
+                view.sheets.indexOfSelectedItem == 0 && view.table.numberOfRows > 0,
+                "Preview Excel summary by default")
+        if excel { return view }
+        view.format.selectedSegment = 1
+        view.format.sendAction(view.format.action,to:view.format.target)
+        await until("Prepare TXT preview") { view.confirm.isEnabled && !view.text.string.isEmpty }
         return view
     }
     static func capture(_ window:NSWindow, view content:NSView? = nil) -> NSBitmapImageRep {
@@ -362,16 +368,65 @@ enum Verification {
             groupedCopy == included[0].records[0].oid + "\nfeat: 新增列表页\n\n项目 1"
         }
         dash.timeline.copyToClipboard = originalCopy
+        let workbook = root.appendingPathComponent("selected.xlsx")
+        main.exportDestination = { name in
+            require(name.hasPrefix("所选项目_") && name.hasSuffix(".xlsx"),"Selected workbook filename")
+            return workbook
+        }
+        let firstPreview = await preview(main,excel:true)
+        firstPreview.dismiss.performClick(nil)
+        require(main.dialog == nil && !FileManager.default.fileExists(atPath:workbook.path),"Cancel preview without saving")
+        let excel = await preview(main,excel:true)
+        func checkCell(_ column:Int, _ expected:String, _ message:String) {
+            let cell = excel.table.view(atColumn:column,row:0,makeIfNecessary:false) as? NSTableCellView
+            let label = cell?.textField
+            let rect = label.map { excel.table.convert($0.bounds,from:$0) } ?? .zero
+            let visible = excel.table.visibleRect
+            let header = excel.table.headerView.map { excel.table.convert($0.bounds,from:$0) } ?? .zero
+            let readable = !rect.isEmpty && visible.contains(rect) && !header.intersects(rect)
+            if label?.stringValue != expected || !readable {
+                print("Cell",column,label?.stringValue ?? "missing",rect,"visible",visible,"header",header)
+                fflush(stdout)
+            }
+            require(label?.stringValue == expected && readable, message)
+        }
+        require(excel.sheets.itemTitles == ["汇总"] + included.map(\.name) && excel.table.numberOfRows == 2,
+                "Workbook lists only selected projects")
+        try await shot(main,"20-ExportPreview")
+        checkCell(0,included[0].name,"First summary project is visible")
+        excel.sheets.selectItem(at:2)
+        excel.sheets.sendAction(excel.sheets.action,to:excel.sheets.target)
+        require(excel.table.numberOfRows == included[1].records.count &&
+                excel.table.tableColumns.first?.title == "提交时间", "Inspect project worksheet")
+        try await shot(main,"22-Worksheet")
+        checkCell(2,included[1].records[0].subject,"First worksheet title is visible")
+        excel.sheets.selectItem(at:0)
+        excel.sheets.sendAction(excel.sheets.action,to:excel.sheets.target)
+        require(excel.table.numberOfRows == 2 && excel.table.tableColumns.first?.title == "项目",
+                "Return from a shorter sheet to the summary")
+        await delay()
+        checkCell(0,included[0].name,"First project is visible on return")
+        excel.sheets.selectItem(at:2)
+        excel.sheets.sendAction(excel.sheets.action,to:excel.sheets.target)
+        require(excel.table.numberOfRows == included[1].records.count && excel.table.tableColumns.count == 5,
+                "Reopen a shorter worksheet without stale rows")
+        excel.format.selectedSegment = 1
+        excel.format.sendAction(excel.format.action,to:excel.format.target)
+        excel.format.selectedSegment = 0
+        excel.format.sendAction(excel.format.action,to:excel.format.target)
+        await delay()
+        require(excel.confirm.isEnabled && excel.sheets.indexOfSelectedItem == 2 && !excel.sheets.isHidden,
+                "Returning to Excel keeps the selected worksheet")
+        excel.confirm.performClick(nil)
+        await until("Write selected Excel workbook") { FileManager.default.fileExists(atPath:workbook.path) }
+        let data = try Data(contentsOf:workbook)
+        require(data.starts(with:[0x50,0x4b,0x03,0x04]),"Exported XLSX is a ZIP package")
         let url = root.appendingPathComponent("selected.txt")
         main.exportDestination = { name in
             require(name.hasPrefix("所选项目_"),"Selected project report name")
             return url
         }
-        let firstPreview = await preview(main)
-        firstPreview.dismiss.performClick(nil)
-        require(main.dialog == nil && !FileManager.default.fileExists(atPath:url.path),"Cancel preview without saving")
         let view = await preview(main)
-        try await shot(main,"20-ExportPreview")
         view.confirm.performClick(nil)
         await until("Write selected projects report") { FileManager.default.fileExists(atPath:url.path) }
         let text = try String(contentsOf:url,encoding:.utf8)

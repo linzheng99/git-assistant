@@ -56,7 +56,10 @@ final class AssistantDelegate: NSObject, NSApplicationDelegate, NSMenuItemValida
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { false }
     func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply {
-        guard main?.model.blocksActions != true else { NSSound.beep(); return .terminateCancel }
+        guard main?.model.blocksActions != true, (main?.pendingExports ?? 0) == 0 else {
+            NSSound.beep()
+            return .terminateCancel
+        }
         return .terminateNow
     }
     func applicationWillTerminate(_ notification:Notification) { main?.suspendReads() }

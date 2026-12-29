@@ -378,46 +378,41 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
                                   email:model.filteringSelf ? snapshot.email : nil,
                                   interval:model.statsInterval,dates:model.dates,records:model.rangeRecords)
         } else { return }
-        let view = ExportPreview(grouped:model.allProjects) { [weak self] in self?.closePopup() }
-        presentDialog(view)
-        Task { [weak self, weak view] in
-            do {
-                let text = try await Worker.run { report.text() }
-                guard let self, let view, self.dialog === view else { return }
-                view.show(text) { [weak self] in
-                    self?.closePopup()
-                    self?.save(text,filename:report.filename)
-                }
-            } catch {
-                guard let self, let view, self.dialog === view else { return }
-                self.report("无法预览提交记录",error.localizedDescription)
-            }
+        let view = ExportPreview(report:report, cancel:{ [weak self] in self?.closePopup() }) { [weak self] file, filename in
+            self?.closePopup()
+            self?.save(file,filename:filename)
         }
+        presentDialog(view)
     }
 
-    private func save(_ text:String, filename:String) {
+    private func save(_ file:ReportFile, filename:String) {
         #if GA_VERIFY
-        if let url = exportDestination(filename) { write(text,to:url) }
+        if let url = exportDestination(filename) { write(file,to:url) }
         #else
         let panel = NSSavePanel()
         panel.title = "导出提交记录"
         panel.prompt = "导出"
         panel.nameFieldStringValue = filename
-        panel.allowedContentTypes = [.plainText]
+        switch file {
+        case .excel: panel.allowedContentTypes = [UTType(filenameExtension:"xlsx") ?? .data]
+        case .text: panel.allowedContentTypes = [.plainText]
+        }
         panel.canCreateDirectories = true
         panel.beginSheetModal(for:window) { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
-            self?.write(text,to:url)
+            self?.write(file,to:url)
         }
         #endif
     }
 
-    private func write(_ text:String, to url:URL) {
+    private(set) var pendingExports = 0
+
+    private func write(_ file:ReportFile, to url:URL) {
+        pendingExports += 1
         Task {
+            defer { pendingExports -= 1 }
             do {
-                try await Worker.run {
-                    try text.write(to:url,atomically:true,encoding:.utf8)
-                }
+                try await Worker.run { try file.write(to:url) }
             } catch { self.report("无法导出提交记录",error.localizedDescription) }
         }
     }
