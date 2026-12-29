@@ -56,7 +56,10 @@ class DialogContent: Surface {
 }
 
 final class SettingsView: DialogContent {
-    override var keyViews: [NSView] { [toggle,manage] + appButtons + [reset] + keyButtons + [done] }
+    // Start on the panel itself, then skip it when tabbing between controls.
+    override var acceptsFirstResponder: Bool { true }
+    override var canBecomeKeyView: Bool { false }
+    override var keyViews: [NSView] { [self,toggle,manage] + appButtons + [reset] + keyButtons + [done] }
     let toggle = NSSwitch()
     let manage = ActionButton("管理登录项")
     let done = ActionButton("完成")

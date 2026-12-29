@@ -141,6 +141,22 @@ enum Verification {
         NSApp.sendEvent(event)
     }
 
+    static func click(_ view:NSView) {
+        guard let window = view.window else { fail("Cannot click a detached control") }
+        let point = view.convert(NSPoint(x:view.bounds.midX,y:view.bounds.midY),to:nil)
+        func event(_ type:NSEvent.EventType) -> NSEvent {
+            guard let event = NSEvent.mouseEvent(with:type,location:point,modifierFlags:[],
+                                                 timestamp:ProcessInfo.processInfo.systemUptime,
+                                                 windowNumber:window.windowNumber,context:nil,
+                                                 eventNumber:0,clickCount:1,pressure:type == .leftMouseDown ? 1 : 0)
+            else { fail("Cannot create click event") }
+            return event
+        }
+        let down = event(.leftMouseDown)
+        NSApp.postEvent(event(.leftMouseUp),atStart:true)
+        NSApp.sendEvent(down)
+    }
+
     static func readShortcuts(_ url:URL) -> Shortcuts {
         let menu = NSMenu(), group = NSMenu()
         menu.addItem(NSMenuItem())
@@ -165,13 +181,26 @@ enum Verification {
         }
         require(view.toggle.isEnabled && view.toggle.state == .off && loginStatus == .notRegistered,
                 "Launch at login starts off for an unregistered app")
+        require(main.window.firstResponder === view,
+                "Opening settings leaves the login switch and other controls unfocused")
+        try await shot(main,"24-LoginOff")
         let labels = view.subviews.compactMap { ($0 as? NSTextField)?.stringValue ?? ($0 as? ActionButton)?.title }
         require(["常用快捷键","添加项目","搜索项目","选择分支","刷新项目","上一个项目","下一个项目",
                  "提交记录","提交统计","在终端打开","在编辑器打开","设置","退出 Git Assistant",
                  "⌘O","⌘F","⌘B","⌘R","⌘[","⌘]","⌘1","⌘2","⌘T","⌘E","⌘,","⌘Q"].allSatisfy(labels.contains),
                 "Settings lists the twelve main menu shortcuts")
-        require(view.done.nextKeyView === view.toggle && view.toggle.nextKeyView === view.manage,
-                "Settings keyboard navigation stays in the dialog")
+        require(!view.canBecomeKeyView && view.done.nextKeyView === view && view.nextKeyView === view.toggle &&
+                view.toggle.nextKeyView === view.manage && view.toggle.focusRingType != .none,
+                "Settings keeps the keyboard focus indicator and control order")
+        if view.toggle.canBecomeKeyView {
+            sendKey(main,"\t",code:48,flags:[])
+            require(main.window.firstResponder === view.toggle, "Tab reaches the login switch")
+            sendKey(main,"\u{19}",code:48,flags:.shift)
+            require(main.window.firstResponder === view.done, "Shift-Tab wraps to the last settings control")
+            sendKey(main,"\t",code:48,flags:[])
+            require(main.window.firstResponder === view.toggle, "Tab wraps directly back to the login switch")
+            main.window.makeFirstResponder(view)
+        }
         let buttons = view.subviews.compactMap { $0 as? ActionButton }
         guard let find = buttons.first(where:{ $0.identifier?.rawValue == "修改搜索项目快捷键" }),
               let search = NSApp.mainMenu?.items.flatMap({ $0.submenu?.items ?? [] }).first(where:{ $0.title == "搜索项目" })
@@ -336,8 +365,11 @@ enum Verification {
             fail("Missing settings popover from sidebar")
         }
         require(reopened.toggle.state == .on, "Sidebar settings reflect the registered login item")
-        reopened.toggle.performClick(nil)
+        require(main.window.firstResponder === reopened, "Reopening settings leaves the enabled switch unfocused")
+        click(reopened.toggle)
+        await delay()
         require(loginStatus == .notRegistered && reopened.toggle.state == .off, "Disable launch at login")
+        require(main.window.firstResponder !== reopened.toggle, "No lingering keyboard focus after a mouse click")
         loginStatus = .notFound
         main.activation(true)
         require(!reopened.toggle.isEnabled && reopened.detail.stringValue.contains("应用程序"),
