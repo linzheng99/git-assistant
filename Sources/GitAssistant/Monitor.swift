@@ -6,6 +6,12 @@ import GitCore
 /// GIT_OPTIONAL_LOCKS=0, so refreshing status does not update the index.
 @MainActor
 final class ProjectMonitor {
+    // FSEvents retains the context for as long as callbacks may be delivered.
+    private final class Listener {
+        weak var monitor: ProjectMonitor?
+        init(_ monitor: ProjectMonitor) { self.monitor = monitor }
+    }
+    private lazy var listener = Listener(self)
     private var stream: FSEventStreamRef?
     private var watching = [String]()
     private var pending: Task<Void,Never>?
@@ -27,18 +33,22 @@ final class ProjectMonitor {
         guard paths != watching else { return }
         stop()
         var context = FSEventStreamContext(
-            version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
+            version: 0, info: Unmanaged.passUnretained(listener).toOpaque(),
             retain: { p in
-                if let p { _ = Unmanaged<ProjectMonitor>.fromOpaque(p).retain() }
+                if let p { _ = Unmanaged<Listener>.fromOpaque(p).retain() }
                 return p
             }, release: { p in
-                if let p { Unmanaged<ProjectMonitor>.fromOpaque(p).release() }
+                if let p { Unmanaged<Listener>.fromOpaque(p).release() }
             }, copyDescription: nil)
         let options = kFSEventStreamCreateFlagIgnoreSelf | kFSEventStreamCreateFlagWatchRoot
-        guard let stream = FSEventStreamCreate(nil, { _, info, _, _, _, _ in
+        guard let stream = FSEventStreamCreate(nil, { source, info, _, _, _, _ in
             guard let info else { return }
-            let observer = Unmanaged<ProjectMonitor>.fromOpaque(info).takeUnretainedValue()
-            Task { @MainActor in observer.changed() }
+            let listener = Unmanaged<Listener>.fromOpaque(info).takeUnretainedValue()
+            // Delivery is on .main. Ignore queued events from a previous project.
+            MainActor.assumeIsolated {
+                guard let monitor = listener.monitor, monitor.stream == source else { return }
+                monitor.changed()
+            }
         }, &context, paths as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
            0.45, FSEventStreamCreateFlags(options)) else { return }
         FSEventStreamSetDispatchQueue(stream, .main)
@@ -52,7 +62,6 @@ final class ProjectMonitor {
     }
 
     private func changed() {
-        guard stream != nil else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let first = firstChange ?? now
         firstChange = first
@@ -61,6 +70,7 @@ final class ProjectMonitor {
         pending = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay*1e9))
             guard let self, !Task.isCancelled, stream != nil else { return }
+            pending = nil
             firstChange = nil
             refresh()
         }
@@ -72,10 +82,19 @@ final class ProjectMonitor {
         firstChange = nil
         watching = []
         if let stream {
-            FSEventStreamStop(stream)
-            FSEventStreamInvalidate(stream)
-            FSEventStreamRelease(stream)
             self.stream = nil
+            Self.invalidate(stream)
         }
+    }
+
+    private nonisolated static func invalidate(_ stream: FSEventStreamRef) {
+        FSEventStreamStop(stream)
+        FSEventStreamInvalidate(stream)
+        FSEventStreamRelease(stream)
+    }
+
+    deinit {
+        pending?.cancel()
+        if let stream { Self.invalidate(stream) }
     }
 }
