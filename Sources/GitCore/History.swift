@@ -108,35 +108,61 @@ extension Repository {
     }
 
     public func clipboardText(oid: String) throws -> String {
+        let message = try commitMessage(oid: oid)
+        return message.isEmpty ? oid : oid + "\n" + message
+    }
+
+    func commitMessage(oid: String) throws -> String {
         let args = try logArguments(scope: .revision(oid), email: nil, format: "%B", options: ["-1"])
         let data = try git(args)
         guard data.last == 0 else { throw GitError("无法读取提交信息。") }
         var message = data.dropLast().utf8String
         if message.last?.isNewline == true { message.removeLast() }
-        return message.isEmpty ? oid : oid + "\n" + message
+        return message
     }
 
     public func history(oid: String?, email: String?, offset: Int = 0, limit: Int = 80) throws -> HistoryPage {
-        guard let oid else { return HistoryPage(records: [], hasMore: false) }
-        let count = min(max(1, limit), 5000)
-        let items = try commits(scope: .revision(oid), email: email, options: ["--skip=\(max(0, offset))", "-n", "\(count + 1)"])
-        return HistoryPage(records: Array(items.prefix(count)), hasMore: items.count > count)
+        try historyBatch(oid: oid, email: email, offset: offset, limit: min(limit, 5000))
     }
 
-    func commits(scope: LogScope, email: String?, options: [String]) throws -> [Commit] {
+    // Rebuilding an already browsed prefix can use a larger read than interactive paging.
+    package func historyBatch(oid: String?, email: String?, offset: Int, limit: Int) throws -> HistoryPage {
+        guard let oid else { return HistoryPage(records: [], hasMore: false) }
+        let count = min(max(1, limit), 16_000)
+        var items = try commits(scope: .revision(oid), email: email,
+                                options: ["--skip=\(max(0, offset))", "-n", "\(count + 1)"],
+                                capacity: count + 1)
+        let hasMore = items.count > count
+        if hasMore { items.removeLast() }
+        return HistoryPage(records: items, hasMore: hasMore)
+    }
+
+    func commits(scope: LogScope, email: String?, options: [String], capacity: Int = 0) throws -> [Commit] {
         let args = try logArguments(scope: scope, email: email,
                                     format: "%H%x00%ct%x00%an%x00%ae%x00%s", options: options)
         let data = try git(args)
         if data.isEmpty { return [] }
-        let fields = data.split(separator: 0, omittingEmptySubsequences: false)
-        guard (fields.count - 1).isMultiple(of: 5), fields.last?.isEmpty == true else {
-            throw GitError("无法识别提交记录。")
-        }
-        return try stride(from: 0, to: fields.count - 1, by: 5).map { i in
-            guard let time = TimeInterval(fields[i+1].utf8String) else { throw GitError("无法解析提交时间。") }
-            return Commit(oid: fields[i].utf8String, author: fields[i+2].utf8String,
-                          email: fields[i+3].utf8String, date: Date(timeIntervalSince1970: time),
-                          subject: fields[i+4].utf8String)
+        // Decode a single record at a time. Creating five Data slices for every
+        // commit up front made the temporary storage grow with the entire log.
+        return try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            var cursor = 0
+            func field() throws -> String {
+                guard let end = bytes[cursor...].firstIndex(of: 0) else { throw GitError("无法识别提交记录。") }
+                defer { cursor = end + 1 }
+                return String(decoding: bytes[cursor..<end], as: UTF8.self)
+            }
+            var records = [Commit]()
+            // A record has at least a SHA-1, one timestamp digit and five separators.
+            records.reserveCapacity(min(capacity, bytes.count / 46))
+            let token = GitReadCancellation.current
+            while cursor < bytes.count {
+                if records.count.isMultiple(of: 256) { try token?.check() }
+                let id = try field()
+                guard let time = TimeInterval(try field()) else { throw GitError("无法解析提交时间。") }
+                records.append(try Commit(oid: id, author: field(), email: field(),
+                                          date: Date(timeIntervalSince1970: time), subject: field()))
+            }
+            return records
         }
     }
 }
