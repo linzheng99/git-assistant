@@ -60,7 +60,7 @@ public struct ActivitySummary: Sendable {
 /// A sorted timestamp index only. Switching calendar ranges is local and does not
 /// cause Git to re-read a repository or keep its entire message history in memory.
 public struct Activity: Sendable {
-    private let sorted: [Int64]
+    let sorted: [Int64]
     public init(seconds: [Int64] = []) { sorted = seconds.sorted() }
     init(sortedSeconds: [Int64]) { sorted = sortedSeconds }
 
@@ -105,6 +105,7 @@ extension Repository {
         var instant: Int64 = 0
         for byte in data {
             if byte == 0 {
+                if seconds.count.isMultiple(of: 4096) { try GitReadCancellation.current?.check() }
                 seconds.append(instant)
                 instant = 0
             } else {
