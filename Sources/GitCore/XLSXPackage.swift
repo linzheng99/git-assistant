@@ -45,6 +45,35 @@ private enum WorkbookError: LocalizedError {
 struct XLSXPackage {
     let root: URL
 
+    static func names(for groups: [String], first: String) -> [String] {
+        var used: Set<String> = [first.lowercased(), "history"]
+        let separators = CharacterSet(charactersIn: "[]:*?/\\'").union(.controlCharacters)
+        return [first] + groups.map { group in
+            let name = group.components(separatedBy: separators).joined(separator: "-")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            var base = name.isEmpty ? "项目" : String(name.prefix(31))
+            var n = 1
+            while true {
+                let suffix = n == 1 ? "" : " (\(n))"
+                while base.utf16.count + suffix.utf16.count > 31 { base.removeLast() }
+                let candidate = (base.isEmpty ? "项目" : base) + suffix
+                if used.insert(candidate.lowercased()).inserted { return candidate }
+                n += 1
+            }
+        }
+    }
+
+    static func write(to url: URL, sheetNames: [String], fill: (XLSXPackage) throws -> Void) throws {
+        let files = FileManager.default
+        let temp = files.temporaryDirectory.appendingPathComponent("GitAssistant-\(UUID().uuidString)", isDirectory: true)
+        try files.createDirectory(at: temp, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? files.removeItem(at: temp) }
+        let package = XLSXPackage(root: temp)
+        try package.prepare(sheetNames: sheetNames)
+        try fill(package)
+        try package.save(to: url)
+    }
+
     func sheet(_ index: Int) -> URL {
         root.appendingPathComponent("xl/worksheets/sheet\(index).xml")
     }
@@ -110,14 +139,15 @@ struct XLSXPackage {
     private static let styles: String = {
         let colors = ["152C50", "E5EEF9", "2464AD", "F1F6FC"]
         let fills = colors.map { #"<fill><patternFill patternType="solid"><fgColor rgb="FF\#($0)"/><bgColor indexed="64"/></patternFill></fill>"# }.joined()
-        func style(_ font: Int, _ fill: Int, _ format: Int = 0) -> String {
-            #"<xf numFmtId="\#(format)" fontId="\#(font)" fillId="\#(fill)" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1" applyNumberFormat="1"><alignment vertical="center"/></xf>"#
+        func style(_ font: Int, _ fill: Int, _ format: Int = 0, wrap: Bool = false) -> String {
+            #"<xf numFmtId="\#(format)" fontId="\#(font)" fillId="\#(fill)" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1" applyNumberFormat="1"><alignment vertical="center" wrapText="\#(wrap ? 1 : 0)"/></xf>"#
         }
         // Normal, title, scope, heading. Each body kind then has a plain and a tinted row style.
         var formats = style(0, 0) + style(1, 2) + style(0, 3) + style(2, 4)
         for (font, number) in [(0, 0), (0, 164), (3, 0), (4, 0)] {
             formats += style(font, 0, number) + style(font, 5, number)
         }
+        formats += style(0, 0, wrap: true) + style(0, 5, wrap: true)
         return """
         <styleSheet xmlns="\(spreadsheet)">
           <numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy-mm-dd hh:mm:ss"/></numFmts>
@@ -131,7 +161,7 @@ struct XLSXPackage {
           <fills count="6"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>\(fills)</fills>
           <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
           <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-          <cellXfs count="12">\(formats)</cellXfs>
+          <cellXfs count="14">\(formats)</cellXfs>
           <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
         </styleSheet>
         """
@@ -142,7 +172,7 @@ struct XLSXPackage {
 /// in-memory copy of the report as XML.
 final class XLSXSheet {
     enum Cell {
-        case text(String), number(Int), date(Double), id(String), link(String)
+        case text(String), message(String), number(Int), date(Double), id(String), link(String)
     }
 
     private let output: FileHandle
@@ -180,15 +210,17 @@ final class XLSXSheet {
         buffer += #"<c r="\#(cell)" s="\#(style)" t="inlineStr"><is><t xml:space="preserve">\#(xml(value))</t></is></c>"#
     }
 
-    func row(_ values: [Cell]) throws {
+    func row(_ values: [Cell], height: Int? = nil) throws {
         index += 1
         guard index <= 1_048_576 else { throw WorkbookError.tooManyRows }
-        buffer += #"<row r="\#(index)">"#
+        let size = height.map { #" ht="\#($0)" customHeight="1""# } ?? ""
+        buffer += #"<row r="\#(index)"\#(size)>"#
         let stripe = index % 2
         for (column, value) in zip(columns, values) {
             let cell = column + String(index)
             switch value {
             case .text(let str): try text(str, at: cell, style: 4 + stripe)
+            case .message(let str): try text(str, at: cell, style: 12 + stripe)
             case .number(let n): buffer += #"<c r="\#(cell)" s="\#(4 + stripe)"><v>\#(n)</v></c>"#
             case .date(let time): buffer += #"<c r="\#(cell)" s="\#(6 + stripe)"><v>\#(time)</v></c>"#
             case .id(let oid): try text(oid, at: cell, style: 8 + stripe)

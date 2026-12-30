@@ -24,43 +24,20 @@ public struct CommitWorkbook: Sendable {
         groups = projects.filter { $0.issue == nil && !$0.records.isEmpty }
         skipped = projects.filter { $0.issue != nil }.map(\.name)
         count = groups.reduce(0) { $0 + $1.records.count }
-        sheetNames = Self.names(for: groups)
+        sheetNames = XLSXPackage.names(for: groups.map(\.name), first: "汇总")
     }
 
     public var scope: String {
         "\(start) 至 \(end)   ·   \(branch)   ·   \(mineOnly ? "仅自己" : "所有人")"
     }
 
-    private static func names(for groups: [ProjectCommits]) -> [String] {
-        var used: Set<String> = ["汇总", "history"]
-        let separators = CharacterSet(charactersIn: "[]:*?/\\'").union(.controlCharacters)
-        return ["汇总"] + groups.map { group in
-            let name = group.name.components(separatedBy: separators).joined(separator: "-")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            var base = name.isEmpty ? "项目" : String(name.prefix(31))
-            var n = 1
-            while true {
-                let suffix = n == 1 ? "" : " (\(n))"
-                while base.utf16.count + suffix.utf16.count > 31 { base.removeLast() }
-                let candidate = (base.isEmpty ? "项目" : base) + suffix
-                if used.insert(candidate.lowercased()).inserted { return candidate }
-                n += 1
+    public func write(to url: URL) throws {
+        try XLSXPackage.write(to: url, sheetNames: sheetNames) { package in
+            try writeSummary(to: package.sheet(1))
+            for (i, group) in groups.enumerated() {
+                try writeDetails(group, to: package.sheet(i + 2))
             }
         }
-    }
-
-    public func write(to url: URL) throws {
-        let files = FileManager.default
-        let temp = files.temporaryDirectory.appendingPathComponent("GitAssistant-\(UUID().uuidString)", isDirectory: true)
-        try files.createDirectory(at: temp, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        defer { try? files.removeItem(at: temp) }
-        let package = XLSXPackage(root: temp)
-        try package.prepare(sheetNames: sheetNames)
-        try writeSummary(to: package.sheet(1))
-        for (i, group) in groups.enumerated() {
-            try writeDetails(group, to: package.sheet(i + 2))
-        }
-        try package.save(to: url)
     }
 
     private func excelDate(_ date: Date) -> Double {

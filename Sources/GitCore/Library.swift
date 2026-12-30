@@ -6,6 +6,10 @@ public struct Library: Codable, Equatable, Sendable {
     public var mineOnly = true
     public var editor: String?
     public var terminal: String?
+    /// nil follows the entire library, including future additions. An empty saved
+    /// subset means all previously selected projects were removed.
+    public private(set) var recentPaths: [String]?
+    public var recentMineOnly: Bool?
 
     public init() {}
 
@@ -19,9 +23,16 @@ public struct Library: Codable, Equatable, Sendable {
         selected = path
     }
 
+    public mutating func chooseRecentProjects(_ selected: Set<String>) {
+        let included = paths.filter(selected.contains)
+        guard !included.isEmpty else { return }
+        recentPaths = included.count == paths.count ? nil : included
+    }
+
     public mutating func remove(_ path: String) {
         guard let idx = paths.firstIndex(of: path) else { return }
         paths.remove(at: idx)
+        recentPaths?.removeAll { $0 == path }
         if selected == path { selected = paths.isEmpty ? nil : paths[min(idx, paths.count - 1)] }
     }
 
@@ -30,6 +41,9 @@ public struct Library: Codable, Equatable, Sendable {
         var saved = try JSONDecoder().decode(Library.self, from: Data(contentsOf: file))
         var seen = Set<String>()
         saved.paths = saved.paths.filter { $0.hasPrefix("/") && seen.insert($0).inserted }
+        if let selection = saved.recentPaths {
+            saved.recentPaths = saved.paths.filter(Set(selection).contains)
+        }
         if !saved.paths.contains(saved.selected ?? "") { saved.selected = saved.paths.first }
         return saved
     }
