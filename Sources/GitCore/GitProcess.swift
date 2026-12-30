@@ -2,6 +2,7 @@ import Foundation
 
 public struct GitError: LocalizedError, Sendable {
     static let outputLimit: Int32 = -2
+    public var exceededOutputLimit: Bool { code == Self.outputLimit }
     public let message: String
     public let detail: String
     public let code: Int32
@@ -70,6 +71,15 @@ public final class GitReadCancellation: @unchecked Sendable {
     }
 }
 
+#if GA_VERIFY
+public enum GitDiagnostics {
+    private static let lock = NSLock()
+    private static var launched = 0
+    public static var count: Int { lock.withLock { launched } }
+    static func record() { lock.withLock { launched += 1 } }
+}
+#endif
+
 enum GitProcess {
     static func run(in root: URL, _ args: [String], write: Bool = false, limit: Int = 64 << 20) throws -> Data {
         let process = Process(), stdout = Pipe(), stderr = Pipe()
@@ -90,10 +100,17 @@ enum GitProcess {
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = stdout
         process.standardError = stderr
+        // waitUntilExit pumps a worker run loop and can sleep for another
+        // polling interval even after Git closes both pipes.
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         let token = write ? nil : GitReadCancellation.current
         try token?.check()
         do { try process.run() }
         catch { throw GitError("无法启动系统 Git，请检查项目路径和命令行工具。", detail: error.localizedDescription) }
+        #if GA_VERIFY
+        GitDiagnostics.record()
+        #endif
         token?.track(process)
         defer { token?.track(nil) }
 
@@ -103,13 +120,21 @@ enum GitProcess {
             diagnostic.read(from: stderr.fileHandleForReading, limit: 65536)
         }
         // Never interrupt an in-progress checkout and leave a partially written worktree.
-        let watchdog = DispatchWorkItem { [weak process] in
-            if let process, process.isRunning { process.terminate() }
+        let watchdog: DispatchSourceTimer?
+        if write {
+            watchdog = nil
+        } else {
+            let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+            timer.setEventHandler { [weak process] in
+                if let process, process.isRunning { process.terminate() }
+            }
+            timer.schedule(deadline: .now() + 90)
+            timer.resume()
+            watchdog = timer
         }
-        if !write { DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 90, execute: watchdog) }
         output.read(from: stdout.fileHandleForReading, limit: limit)
-        process.waitUntilExit()
-        watchdog.cancel()
+        exited.wait()
+        watchdog?.cancel()
         finished.wait()
         try token?.check()
 

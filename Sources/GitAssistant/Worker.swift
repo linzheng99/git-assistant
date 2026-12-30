@@ -26,6 +26,22 @@ enum Worker {
         return result
     }
 
+    static func snapshot(path: String, imported: ProjectSnapshot.Location?) async throws -> ProjectSnapshot {
+        let location: ProjectSnapshot.Location
+        if let imported, imported.repository.root.path == path {
+            location = imported
+        } else {
+            location = try await run { try Repository.reopenForSnapshot(path) }
+        }
+        let repo = location.repository
+        // Only start after validating the root. Each command owns its own
+        // cancellation token and shares the same bounded queue as sidebar reads.
+        async let state = run { try repo.status() }
+        async let branches = run { try repo.branches() }
+        async let email = run { try repo.email() }
+        return try await ProjectSnapshot(location: location, state: state, branches: branches, email: email)
+    }
+
     /// Queue only a few requests at once, restoring sidebar order after completion.
     static func map<Input: Sendable, Output: Sendable>(
         _ items: [Input], parallelism: Int = 3, _ transform: @escaping @Sendable (Input) throws -> Output

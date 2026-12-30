@@ -7,25 +7,28 @@ public struct ProjectSnapshot: Sendable {
     public let email: String?
     public let gitDirectory: URL
 
+    package struct Location: Sendable {
+        package let repository: Repository
+        let gitDirectory: URL
+    }
+
+    package init(location: Location, state: WorkingState, branches: [Branch], email: String?) {
+        repository = location.repository
+        gitDirectory = location.gitDirectory
+        self.state = state
+        self.branches = branches
+        self.email = email
+    }
+
     public static func read(path: String) throws -> ProjectSnapshot {
-        let repository = try Repository.reopen(path)
-        let state = try repository.status()
-        let branches = try repository.branches()
-        let gitDirectory = try repository.git(["rev-parse", "--absolute-git-dir"]).line
-        return ProjectSnapshot(repository: repository, state: state, branches: branches,
-                               email: try repository.email(), gitDirectory: URL(fileURLWithPath: gitDirectory))
+        let location = try Repository.reopenForSnapshot(path)
+        let repository = location.repository
+        return try ProjectSnapshot(location: location, state: repository.status(),
+                                   branches: repository.branches(), email: repository.email())
     }
 
     public func revision(preview ref: String?) -> String? {
         guard let ref else { return state.oid }
         return branches.first { $0.ref == ref }?.oid
-    }
-}
-
-extension Repository {
-    public static func reopen(_ path: String) throws -> Repository {
-        let repository = try open(URL(fileURLWithPath: path, isDirectory: true))
-        guard repository.root.path == path else { throw GitError("项目根目录已变化，请重新添加项目。") }
-        return repository
     }
 }
