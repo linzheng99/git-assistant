@@ -401,20 +401,20 @@ enum Verification {
             "显示 Git Assistant", "设置…", "", "退出 Git Assistant"
         ], "Squirrel status button and secondary menu")
         main.window.performClose(nil)
-        await until("Close window while app stays available") { !main.window.isVisible }
+        await until("Close window while app stays available") { !main.isVisible }
         require(main.model.readsSuspended, "Closing the client suspends Git reads")
         button.performClick(nil)
-        await until("Click squirrel to reopen window") { main.window.isVisible && NSApp.isActive }
+        await until("Click squirrel to reopen window") { main.isVisible && NSApp.isActive }
         require(!main.model.readsSuspended, "Reopening the client resumes Git reads")
         button.performClick(nil)
         await until("Click squirrel again to hide client") { NSApp.isHidden }
         button.performClick(nil)
-        await until("Click squirrel to restore hidden client") { main.window.isVisible && !NSApp.isHidden && NSApp.isActive }
+        await until("Click squirrel to restore hidden client") { main.isVisible && !NSApp.isHidden && NSApp.isActive }
         main.window.performClose(nil)
         menu.update()
         menu.performActionForItem(at:1)
         await until("Open settings from menu bar after closing") {
-            main.window.isVisible && main.dialog is SettingsView
+            main.isVisible && main.dialog is SettingsView
         }
         main.window.cancelOperation(nil)
         require(main.dialog == nil, "Escape dismisses settings")
@@ -542,7 +542,7 @@ enum Verification {
         // Clicking the squirrel from another app brings this window forward first.
         if !NSApp.isActive { button.performClick(nil) }
         await until("Project picker is in front before hiding") {
-            NSApp.isActive && main.window.isVisible && !NSApp.isHidden && main.dialog === picker
+            NSApp.isActive && main.isVisible && !NSApp.isHidden && main.dialog === picker
         }
         button.performClick(nil)
         await until("Hide the client with a dialog open") { NSApp.isHidden && !NSApp.isActive }
@@ -551,7 +551,7 @@ enum Verification {
         require(model.readsSuspended && !model.isReading && !model.rangeLoading,
                 "A hidden client suspends reads even when a refresh arrives")
         button.performClick(nil)
-        await until("Restore the client with its open dialog") { main.window.isVisible && NSApp.isActive && !NSApp.isHidden }
+        await until("Restore the client with its open dialog") { main.isVisible && NSApp.isActive && !NSApp.isHidden }
         require(!model.readsSuspended, "Showing the client enables range queries again")
         require(main.dialog === picker && picker.rows.map(\.state) == [.off,.on,.on,.off,.off],
                 "Keep pending project checks when toggling the squirrel")
@@ -566,13 +566,13 @@ enum Verification {
         }
         try await shot(main,"19-SelectedProjects")
         var groupedCopy = ""
-        let originalCopy = dash.timeline.copyToClipboard
-        dash.timeline.copyToClipboard = { groupedCopy = $0; return true }
+        let originalCopy = model.clipboard.copyToClipboard
+        model.clipboard.copyToClipboard = { groupedCopy = $0; return true }
         dash.timeline.visibleRows[0]?.copy.performClick(nil)
         await until("Copy full message from the correct project in a grouped report") {
             groupedCopy == included[0].records[0].oid + "\nfeat: 新增列表页\n\n项目 1"
         }
-        dash.timeline.copyToClipboard = originalCopy
+        model.clipboard.copyToClipboard = originalCopy
         let workbook = root.appendingPathComponent("selected.xlsx")
         main.exportDestination = { name in
             require(name.hasPrefix("所选项目_") && name.hasSuffix(".xlsx"),"Selected workbook filename")
@@ -857,9 +857,9 @@ enum Verification {
         var routed = [(URL, URL)]()
         main.apps.launch = { folder,app,done in routed.append((folder,app)); done(nil) }
         var copied = ""
-        dash.timeline.copyToClipboard = { id in copied = id; return true }
+        model.clipboard.copyToClipboard = { id in copied = id; return true }
         await delay(550)
-        require(model.path == nil && !dash.start.isHidden && main.window.isVisible,"First launch")
+        require(model.path == nil && !dash.start.isHidden && main.isVisible,"First launch")
         try await shot(main,"00-Welcome")
         await checkStatusItem(main)
         try await checkSettings(main)

@@ -42,18 +42,18 @@ final class ProjectRow: ActionButton {
     }
     private func paint(_ r: NSRect, _ hot: Bool) {
         if active {
-            Draw.gradient(r, from:NSColor(0x188EFF), to:NSColor(0x077AF0), radius:11)
+            Draw.gradient(r, from:Ink.palette.top, to:Ink.palette.bottom, radius:11)
         } else if hot {
-            Draw.rect(r, NSColor.white.withAlphaComponent(0.07), 11)
+            Draw.rect(r, Ink.overlay.withAlphaComponent(0.07), 11)
         }
         Draw.projectIcon(name, index:tileIndex, in:box(10,r.midY-13.5,27,27))
         let count = status?.count ?? 0
         let badge = count > 999 ? "999+" : String(count)
         let badgeWidth = count > 0 ? Draw.width(badge, Fonts.ui(12,.semibold)) + 8 : (status?.problem == nil ? 0 : 22)
         let width = r.width-57-badgeWidth
-        Draw.text(name, box(47,5,width,19), Fonts.ui(14,.semibold), .white)
+        Draw.text(name, box(47,5,width,19), Fonts.ui(14,.semibold), active ? .white : Ink.text)
         Draw.text(status?.branch ?? "读取中…", box(47,24,width,17), Fonts.ui(12),
-                  NSColor.white.withAlphaComponent(active ? 0.82 : 0.62), .left, mode:.byTruncatingMiddle)
+                  active ? NSColor.white.withAlphaComponent(0.9) : Ink.muted, .left, mode:.byTruncatingMiddle)
         if count > 0 {
             Draw.text(badge, box(r.width-10-badgeWidth,0,badgeWidth,r.height), Fonts.ui(12,.semibold),
                       active ? .white : Ink.pink, .right)
@@ -64,6 +64,13 @@ final class ProjectRow: ActionButton {
 }
 
 final class Sidebar: Surface {
+    struct Bookmark {
+        fileprivate let text: String
+        fileprivate let selection: String?
+        fileprivate let origin: NSPoint
+        let editorSelection: NSRange?
+    }
+
     let model: Workspace
     var onAdd: () -> Void = {}
     let search = SearchBox("搜索项目")
@@ -76,11 +83,15 @@ final class Sidebar: Surface {
     private(set) var items = [ProjectRow]()
     private var paths = [String]()
     private var lastSelection: String?
+    private var projectCount = 0
+    private var pendingOrigin: NSPoint?
     private let message = NSTextField(labelWithString: "")
 
     init(_ model: Workspace) {
         self.model = model
         super.init(frame: .zero)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(displayOptionsChanged(_:)),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         allProjects.handler = { [weak self] in
             self?.window?.makeFirstResponder(nil)
             self?.model.showAllProjects()
@@ -90,12 +101,13 @@ final class Sidebar: Surface {
         allProjects.renderer = { [weak model] r, hot in
             guard let model else { return }
             if model.allProjects {
-                Draw.gradient(r, from:NSColor(0x188EFF), to:NSColor(0x077AF0), radius:11)
+                Draw.gradient(r, from:Ink.palette.top, to:Ink.palette.bottom, radius:11)
             } else if hot {
-                Draw.rect(r, NSColor.white.withAlphaComponent(0.07), 11)
+                Draw.rect(r, Ink.overlay.withAlphaComponent(0.07), 11)
             }
-            Draw.icon("chart.bar.fill",box(13,r.midY-9,19,18),.white)
-            Draw.text("全部项目统计",box(44,0,r.width-50,r.height),Fonts.ui(14,.semibold),.white)
+            let color: NSColor = model.allProjects ? .white : Ink.text
+            Draw.icon("chart.bar.fill",box(13,r.midY-9,19,18),color)
+            Draw.text("全部项目统计",box(44,0,r.width-50,r.height),Fonts.ui(14,.semibold),color)
         }
         plus.symbol("plus", size: 14, color: Ink.body)
         plus.handler = { [weak self] in self?.onAdd() }
@@ -110,6 +122,7 @@ final class Sidebar: Surface {
         message.alignment = .center
         [scroll, search, allProjects, plus, add, settings, message].forEach { addSubview($0) }
         search.changed = { [weak self] _ in
+            self?.pendingOrigin = nil
             self?.update()
             self?.scroll.toTop()
         }
@@ -121,6 +134,21 @@ final class Sidebar: Surface {
         search.moveSelection = { [weak self] step in self?.move(step) }
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    var bookmark: Bookmark {
+        Bookmark(text: search.input.stringValue, selection: lastSelection,
+                 origin: pendingOrigin ?? scroll.contentView.bounds.origin,
+                 editorSelection: search.input.currentEditor()?.selectedRange)
+    }
+
+    func restore(_ bookmark: Bookmark) {
+        // Restore the raw text without triggering a second filter pass or scrolling to the top.
+        search.input.stringValue = bookmark.text
+        search.clear.isHidden = bookmark.text.isEmpty
+        search.needsLayout = true
+        lastSelection = bookmark.selection
+        pendingOrigin = bookmark.origin
+    }
 
     func move(_ step: Int) {
         guard !paths.isEmpty else { return }
@@ -173,10 +201,14 @@ final class Sidebar: Surface {
         message.stringValue = model.library.paths.isEmpty ? (model.isAdding ? "正在添加项目…" : "还没有项目") : "没有匹配的项目"
         if lastSelection != model.path {
             lastSelection = model.path
+            pendingOrigin = nil
             layoutSubtreeIfNeeded()
             if let item = items.first(where: { $0.path == model.path }) { doc.scrollToVisible(item.frame) }
         }
-        needsDisplay = true
+        if projectCount != model.library.paths.count {
+            projectCount = model.library.paths.count
+            needsDisplay = true
+        }
     }
     override func layout() {
         super.layout()
@@ -187,19 +219,27 @@ final class Sidebar: Surface {
         scroll.frame = box(0,262,w-1,h-325)
         doc.frame = box(0,0,scroll.contentSize.width,max(scroll.contentSize.height,CGFloat(items.count)*49))
         for (i,item) in items.enumerated() { item.frame = box(13,CGFloat(i)*49+2,doc.bounds.width-25,45) }
+        if let origin = pendingOrigin, !items.isEmpty, !scroll.contentView.bounds.isEmpty {
+            pendingOrigin = nil
+            scroll.contentView.scroll(to: origin)
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
         message.frame = box(12,275,w-24,26)
         add.frame = box(13,h-48,w-68,36)
         settings.frame = box(w-53,h-48,36,36)
     }
+    @objc private func displayOptionsChanged(_ notification: Notification) { needsDisplay = true }
+
     override func draw(_ dirtyRect: NSRect) {
         let opacity: CGFloat = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ? 1 : 0.86
         let colors = Ink.sidebarGradient.map { $0.withAlphaComponent(opacity) }
         NSGradient(colors:colors)?.draw(in:bounds,angle:90)
-        Draw.line(bounds.width-0.5,0,bounds.width-0.5,bounds.height,color:NSColor.black.withAlphaComponent(0.26))
+        Draw.line(bounds.width-0.5,0,bounds.width-0.5,bounds.height,
+                  color:NSColor(light:.black.withAlphaComponent(0.12),dark:.black.withAlphaComponent(0.26)))
         Draw.logo(box(21,108,46,46))
         Draw.text("Git Assistant", box(79,108,bounds.width-84,26), Fonts.ui(17,.semibold))
         Draw.text("\(model.library.paths.count) 个本地项目", box(79,134,bounds.width-84,19), Fonts.ui(12), Ink.brand)
         Draw.text("项目", box(23,231,110,26), Fonts.ui(12,.medium), Ink.muted)
-        Draw.line(17,bounds.height-59.5,bounds.width-17,bounds.height-59.5,color:NSColor.white.withAlphaComponent(0.13))
+        Draw.line(17,bounds.height-59.5,bounds.width-17,bounds.height-59.5,color:Ink.overlay.withAlphaComponent(0.13))
     }
 }

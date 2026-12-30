@@ -1,7 +1,51 @@
 import AppKit
 import GitCore
 
+/// Built once alongside the range records, without retaining their commit messages.
+struct RangeSummary: Sendable {
+    let index: Activity?
+    fileprivate let total: Int
+    fileprivate let hours: [Int]
+    fileprivate let entries: [(String, Int)]
+
+    init() {
+        index = nil
+        total = 0
+        hours = Array(repeating: 0, count: 8)
+        entries = []
+    }
+
+    init(records: [Commit], interval: DateInterval, calendar: Calendar, needsIndex: Bool) {
+        let days = calendar.dateComponents([.day], from: interval.start, to: interval.end).day ?? 1
+        var hours = Array(repeating: 0, count: 8)
+        var counts = [String: Int]()
+        var seconds = [Int64]()
+        if needsIndex { seconds.reserveCapacity(records.count) }
+        for record in records {
+            counts[record.kind, default: 0] += 1
+            if days <= 1 { hours[calendar.component(.hour, from: record.date) / 3] += 1 }
+            if needsIndex { seconds.append(Int64(record.date.timeIntervalSince1970)) }
+        }
+        index = needsIndex ? Activity(seconds: seconds) : nil
+        total = records.count
+        self.hours = hours
+
+        let order = ["feat","fix","refactor","style","docs","test","perf","chore","ci","build","revert","merge","其他"]
+        var sorted = order.compactMap { kind in counts[kind].map { (kind,$0) } }.sorted { $0.1 > $1.1 }
+        if sorted.count > 6 {
+            let rest = sorted.dropFirst(5).reduce(0) { $0+$1.1 }
+            sorted = Array(sorted.prefix(5)) + [("其余",rest)]
+        }
+        entries = sorted
+    }
+}
+
 final class Charts: Surface {
+    struct Bookmark {
+        fileprivate let period: Period?
+        fileprivate let showingAlternate: Bool
+    }
+
     private struct Column {
         let label: String
         let title: String
@@ -54,6 +98,14 @@ final class Charts: Surface {
     }
     required init?(coder:NSCoder) { fatalError() }
 
+    var bookmark: Bookmark {
+        get { Bookmark(period:period, showingAlternate:showingAlternate) }
+        set {
+            period = newValue.period
+            showingAlternate = newValue.showingAlternate
+        }
+    }
+
     func update() {
         let selection = model.customRange == nil ? model.period : nil
         if period != selection { showingAlternate = false }
@@ -65,7 +117,7 @@ final class Charts: Surface {
             firstWeekday = (calendar.component(.weekday,from:start)+5)%7
             weeks = max(4,(firstWeekday+summary.days.count+6)/7)
         }
-        entries = usesRecords && message == nil ? distribution() : []
+        entries = usesRecords && message == nil ? model.rangeSummary.entries : []
         columns = message == nil ? makeColumns() : []
         peak = max(1,counts.max() ?? 0)
         unit = (peak+2)/3
@@ -90,9 +142,7 @@ final class Charts: Surface {
         let duration = calendar.dateComponents([.day],from:span.start,to:span.end).day ?? 1
         if duration <= 1 {
             average = "每 3 小时"
-            var hours = Array(repeating:0,count:8)
-            for record in model.rangeRecords { hours[calendar.component(.hour,from:record.date)/3] += 1 }
-            return hours.enumerated().map { i, count in
+            return model.rangeSummary.hours.enumerated().map { i, count in
                 let label = String(format:"%02d:00",i*3)
                 return Column(label:label,title:label+String(format:" – %02d:00",i*3+3),count:count)
             }
@@ -100,7 +150,7 @@ final class Charts: Surface {
 
         let tomorrow = model.dates.interval(.day,at:Date()).end
         let elapsed = calendar.dateComponents([.day],from:span.start,to:min(span.end,tomorrow)).day ?? duration
-        let total = summary?.total ?? model.rangeRecords.count
+        let total = summary?.total ?? model.rangeSummary.total
         let mean = (Double(total)*10/Double(max(1,elapsed))).rounded()/10
         average = "日均 "+(mean == floor(mean) ? "\(Int(mean))" : "\(mean)")+" 次"
         func label(_ date: Date) -> String {
@@ -114,14 +164,14 @@ final class Charts: Surface {
         }
 
         // Limit long custom ranges to 31 bars, using calendar boundaries even across DST changes.
-        let index = model.activity ?? Activity(seconds:model.rangeRecords.map { Int64($0.date.timeIntervalSince1970) })
+        let index = model.activity ?? model.rangeSummary.index
         let step = (duration+30)/31
         return stride(from:0,to:duration,by:step).compactMap { offset in
             guard let start = calendar.date(byAdding:.day,value:offset,to:span.start),
                   let end = calendar.date(byAdding:.day,value:min(duration,offset+step),to:span.start) else { return nil }
             let range = DateInterval(start:start,end:end)
             return Column(label:label(start),title:dateCaption(range,calendar,year:false),
-                          count:index.count(in:range),date:start)
+                          count:index?.count(in:range) ?? 0,date:start)
         }
     }
 
@@ -205,16 +255,16 @@ final class Charts: Surface {
         for i in 0...3 {
             let y = floor(area.maxY-area.height*CGFloat(i)/3)-0.5
             if i == 0 {
-                Draw.line(area.minX,y,area.maxX,y,color:NSColor.white.withAlphaComponent(0.22))
+                Draw.line(area.minX,y,area.maxX,y,color:Ink.overlay.withAlphaComponent(0.22))
             } else {
                 rules.move(to:NSPoint(x:area.minX,y:y))
                 rules.line(to:NSPoint(x:area.maxX,y:y))
             }
             Draw.text("\(i*unit)",box(area.maxX+4,y-9,bounds.width-area.maxX-25,18),
-                      Fonts.ui(11),NSColor(0x93939E),.right)
+                      Fonts.ui(11),Ink.muted,.right)
         }
         rules.setLineDash([3,2],count:2,phase:0)
-        NSColor.white.withAlphaComponent(0.125).setStroke()
+        Ink.overlay.withAlphaComponent(0.125).setStroke()
         rules.stroke()
         let step = area.width/CGFloat(max(1,columns.count))
         let interval = dense ? 5 : (step < 39 ? 2 : 1)
@@ -238,9 +288,10 @@ final class Charts: Surface {
             let radius = min(dense ? 3 : 6,height/2)
             let path = NSBezierPath(roundedRect:bar,xRadius:radius,yRadius:radius)
             path.appendRect(box(bar.minX,bar.midY,width,height/2))
-            NSGradient(starting:hot ? NSColor(0x86C0FF) : NSColor(0x58ACFF),
-                       ending:hot ? NSColor(0x3E94FF) : NSColor(0x197CFF))?.draw(in:path,angle:90)
-        } else { Draw.rect(bar,NSColor(0x888891),0.5) }
+            let highlight = Ink.palette.highlight
+            let top = hot ? highlight.blended(withFraction:0.22,of:.white) ?? highlight : highlight
+            NSGradient(starting:top,ending:hot ? Ink.palette.hover : Ink.strong)?.draw(in:path,angle:90)
+        } else { Draw.rect(bar,Ink.muted.withAlphaComponent(0.72),0.5) }
         guard !dense || count > 0 else { return }
         let font = Fonts.ui(dense ? 10 : 12,.medium)
         if Draw.width("\(count)",font) <= b.width {
@@ -248,24 +299,12 @@ final class Charts: Surface {
         }
     }
 
-    private func distribution() -> [(String,Int)] {
-        let order = ["feat","fix","refactor","style","docs","test","perf","chore","ci","build","revert","merge","其他"]
-        var counts = [String:Int]()
-        for c in model.rangeRecords { counts[c.kind,default:0] += 1 }
-        var sorted = order.compactMap { kind in counts[kind].map { (kind,$0) } }.sorted { $0.1 > $1.1 }
-        if sorted.count > 6 {
-            let rest = sorted.dropFirst(5).reduce(0) { $0+$1.1 }
-            sorted = Array(sorted.prefix(5)) + [("其余",rest)]
-        }
-        return sorted
-    }
-
     private func typeChart() {
         let center = NSPoint(x:round(bounds.width*0.24),y:bounds.midY)
         let diameter = min(bounds.height-31, bounds.width*0.32, 230)
         let thickness = round(diameter*0.14)
         let radius = (diameter-thickness)/2
-        let total = model.rangeRecords.count
+        let total = model.rangeSummary.total
         let end = bounds.width-25
         let start = round(bounds.width*0.48)
         func arc(_ a:CGFloat,_ b:CGFloat,_ color:NSColor) {
@@ -333,7 +372,8 @@ final class Charts: Surface {
     }
 
     private func heat(_ level:Int) -> NSColor {
-        NSColor([0x424247,0x315375,0x296DB5,0x1D80E8,0x2894FF][min(4,max(0,level))])
+        let fraction: CGFloat = [0,0.35,0.65,0.85,1][min(4,max(0,level))]
+        return NSColor(light:0xEBECF1,dark:0x424247).blended(withFraction:fraction,of:Ink.strong) ?? Ink.strong
     }
 
     private func paintDay(_ i:Int,_ b:NSRect,_ summary: ActivitySummary,hot:Bool) {
@@ -344,7 +384,7 @@ final class Charts: Surface {
         let r = b.insetBy(dx:2,dy:compact ? 1 : 2)
         Draw.rect(r,heat(level),6,stroke:current ? Ink.text : (hot ? Ink.accent : nil),width:current ? 1.5 : 1)
         let number = model.dates.calendar.component(.day,from:summary.days[i])
-        let color = future ? Ink.muted.withAlphaComponent(0.69) : (count == 0 && !current ? Ink.body : .white)
+        let color = future ? Ink.muted.withAlphaComponent(0.74) : (level >= 3 ? .white : Ink.text)
         Draw.text("\(number)",r,Fonts.ui(compact ? 12 : 13,current ? .semibold : .medium),color,.center)
     }
 }

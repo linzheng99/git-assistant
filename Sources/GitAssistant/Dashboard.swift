@@ -2,12 +2,32 @@ import AppKit
 import GitCore
 
 final class Dashboard: Surface {
+    // Only the title area needs a bitmap. The canvas behind the scroll view
+    // is a solid layer color, even on a high-resolution external display.
+    private final class Header: Surface {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func draw(_ dirtyRect: NSRect) {
+            (superview as? Dashboard)?.paintHeader()
+        }
+    }
+    private let header = Header()
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() { layer?.backgroundColor = Ink.canvas.cgColor }
+
+    fileprivate enum Destination: Equatable { case all, project(String) }
+    struct Bookmark {
+        fileprivate let current: Destination?
+        fileprivate let past: [Destination]
+        fileprivate let future: [Destination]
+        fileprivate let charts: Charts.Bookmark
+        fileprivate let timeline: Timeline.Bookmark?
+    }
+
     let model: Workspace
     let apps: ExternalApps
     let goBack = ActionButton("后退")
     let goForward = ActionButton("前进")
     let refresh = ActionButton("刷新")
-    private enum Destination: Equatable { case all, project(String) }
     private var current: Destination?
     private var past = [Destination]()
     private var future = [Destination]()
@@ -61,6 +81,8 @@ final class Dashboard: Surface {
         charts = Charts(model)
         timeline = Timeline(model)
         super.init(frame:.zero)
+        wantsLayer = true
+        addSubview(header)
         [branch,changes,terminal,terminalArrow,editor,editorArrow,historyTab,statsTab,filter,export,back,overview,picker,charts,timeline,
          marker,start,remove,skipped,projectFilter,goBack,goForward,refresh].forEach { addSubview($0) }
         goBack.symbol("chevron.left",size:15,color:Ink.text)
@@ -86,7 +108,7 @@ final class Dashboard: Surface {
         branch.showHover = false
         branch.renderer = { [weak self] r,hot in
             guard let self else { return }
-            Draw.rect(r,hot ? NSColor(0x454549) : Ink.button,16,
+            Draw.rect(r,hot ? Ink.buttonHover : Ink.button,16,
                       stroke:self.branchOpen ? Ink.accent : Ink.border,width:self.branchOpen ? 1.6 : 1)
             Draw.icon("git-branch",box(13,r.midY-8.5,17,17),Ink.text)
             Draw.text(self.branchName,box(38,0,r.width-68,r.height),Fonts.ui(14,.medium),Ink.text,.left,mode:.byTruncatingMiddle)
@@ -139,10 +161,24 @@ final class Dashboard: Surface {
         back.configure("返回当前分支",icon:"arrow.uturn.backward",size:12,color:Ink.accent)
     }
     required init?(coder:NSCoder) { fatalError() }
+
+    var bookmark: Bookmark {
+        Bookmark(current:current, past:past, future:future, charts:charts.bookmark, timeline:timeline.bookmark)
+    }
+
+    func restore(_ bookmark: Bookmark) {
+        current = bookmark.current
+        past = bookmark.past
+        future = bookmark.future
+        // The first update revalidates both stacks against the current project list.
+        charts.bookmark = bookmark.charts
+        timeline.bookmark = bookmark.timeline
+    }
+
     private static func filterRow(_ r:NSRect, projects:Bool, value:String) {
         let icon = box(14,r.midY-11.5,23,23)
-        Draw.gradient(icon,from:NSColor(projects ? 0x3AB6FF : 0xB184FF),
-                      to:NSColor(projects ? 0x0079FF : 0x804DF2),radius:6)
+        Draw.gradient(icon,from:projects ? Ink.palette.highlight : NSColor(0xB184FF),
+                      to:projects ? Ink.strong : NSColor(0x804DF2),radius:6)
         Draw.icon(projects ? "square.3.layers.3d" : "person.fill",icon.insetBy(dx:3.5,dy:3.5),.white)
         Draw.text(projects ? "统计项目" : "提交作者",box(47,0,105,r.height),Fonts.ui(14,.medium))
         Draw.text(value,box(154,0,r.width-189,r.height),Fonts.ui(13.5),Ink.muted,.right)
@@ -151,6 +187,7 @@ final class Dashboard: Surface {
     private func updateNavigation() {
         guard !model.library.paths.isEmpty else {
             current = nil
+            knownPaths = []
             past.removeAll()
             future.removeAll()
             return
@@ -280,9 +317,11 @@ final class Dashboard: Surface {
         start.isHidden = normal || waiting
         remove.isHidden = normal || model.problem == nil
         start.isEnabled = !busy
-        needsDisplay = true
+        header.needsDisplay = true
         needsLayout = true
         guard normal else {
+            // A reopened window validates its repository before restoring the scroll position.
+            if !waiting || timeline.bookmark == nil { timeline.reset() }
             let failed = model.problem != nil
             start.configure(failed ? "重新读取" : (model.isAdding ? "正在添加…" : "添加项目"),
                             icon:failed ? "arrow.clockwise" : "plus",style:.primary)
@@ -294,7 +333,7 @@ final class Dashboard: Surface {
         filter.needsDisplay = true
         if showStats { picker.update(); charts.update() }
         else { overview.update() }
-        timeline.update()
+        if !model.readsSuspended { timeline.update() }
         guard let snapshot = model.snapshot else {
             filter.toolTip = "按各项目的 Git 作者邮箱筛选"
             return
@@ -332,6 +371,11 @@ final class Dashboard: Surface {
         let w = bounds.width, h = bounds.height
         let x = pad, width = w-2*x
         let center = h*0.48
+        if !normal && model.problem == nil && model.path != nil {
+            header.frame = box(0,h/2-18,w,36)
+        } else {
+            header.frame = box(0,0,w,normal ? contentTop + 1 : h)
+        }
         start.frame = box(bounds.midX-77,center+53,154,39)
         remove.frame = box(bounds.midX-73,center+103,146,32)
         goBack.frame = box(x,20,36,33)
@@ -374,12 +418,11 @@ final class Dashboard: Surface {
         lastTab = model.displayStats
         back.frame = box(w-x-118,152,118,31)
     }
-    override func draw(_ dirtyRect:NSRect) {
-        Draw.rect(bounds,Ink.canvas)
+    private func paintHeader() {
         if !goBack.isHidden {
             Draw.rect(goBack.frame.union(goForward.frame), Ink.button, 16.5, stroke:Ink.border)
             let x = goBack.frame.maxX+0.5
-            Draw.line(x,30,x,43,color:NSColor.white.withAlphaComponent(0.17))
+            Draw.line(x,30,x,43,color:Ink.overlay.withAlphaComponent(0.17))
         }
         guard normal else { paintWelcome(); return }
         let titleX = goForward.frame.maxX+14
@@ -406,7 +449,7 @@ final class Dashboard: Surface {
     private func paintWelcome() {
         let m = bounds.midX, y = bounds.height*0.48
         if model.path != nil && model.problem == nil {
-            Draw.text(model.isSwitching ? "正在切换分支…" : "正在读取 \(projectTitle)…",bounds.insetBy(dx:26,dy:0),Fonts.ui(15),Ink.muted,.center)
+            Draw.text(model.isSwitching ? "正在切换分支…" : "正在读取 \(projectTitle)…",header.bounds.insetBy(dx:26,dy:0),Fonts.ui(15),Ink.muted,.center)
             return
         }
         if model.problem == nil {

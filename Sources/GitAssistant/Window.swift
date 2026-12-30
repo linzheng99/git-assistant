@@ -111,8 +111,12 @@ final class WorkspaceView: Surface {
 
 @MainActor
 final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
-    let window: NSWindow
-    let root: WorkspaceView
+    // Only show() constructs views. Background callbacks must never recreate a closed window.
+    private(set) var window: NSWindow!
+    private(set) var root: WorkspaceView!
+    private var bookmark: (frame: NSRect, sidebar: Sidebar.Bookmark, dashboard: Dashboard.Bookmark)?
+    var isVisible: Bool { window?.isVisible == true }
+    var isPresented: Bool { isVisible && window?.isMiniaturized == false }
     let model: Workspace
     let apps: ExternalApps
     let shortcuts: Shortcuts
@@ -121,7 +125,7 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
     var sidebar: Sidebar { root.sidebar }
     var dash: Dashboard { root.dashboard }
     private(set) var popover: NSPopover?
-    var dialog: DialogContent? { root.overlay?.content }
+    var dialog: DialogContent? { root?.overlay?.content }
     private var settingsView: SettingsView? { dialog as? SettingsView }
     private(set) var alert: NSAlert?
     private var messages: [(String,String)] = []
@@ -139,10 +143,21 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
         self.apps = apps
         self.shortcuts = shortcuts
         self.loginItem = loginItem
-        root = WorkspaceView(model:model,apps:apps)
-        window = WorkspaceWindow(contentRect:root.bounds,styleMask:[.titled,.resizable,.closable,.miniaturizable,.fullSizeContentView],
-                          backing:.buffered,defer:false)
         super.init()
+        model.onUpdate = { [weak self] in self?.render() }
+        model.onPageUpdate = { [weak self] in self?.root?.dashboard.timeline.update() }
+        model.onError = { [weak self] title,message in self?.report(title,message) }
+        apps.report = model.onError
+        shortcuts.onChange = { [weak self] in self?.updateShortcutHints() }
+        model.confirm = { [weak self] plan in await self?.confirm(plan) ?? false }
+        monitor.refresh = { [weak self] in self?.model.refresh(all:false) }
+    }
+
+    private func buildWindow() {
+        root = WorkspaceView(model:model,apps:apps)
+        let style: NSWindow.StyleMask = [.titled,.resizable,.closable,.miniaturizable,.fullSizeContentView]
+        let rect = bookmark.map { NSWindow.contentRect(forFrameRect:$0.frame, styleMask:style) } ?? root.bounds
+        window = WorkspaceWindow(contentRect:rect,styleMask:style,backing:.buffered,defer:true)
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width:916,height:624)
         window.title = "Git Assistant"
@@ -153,7 +168,7 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
         window.isOpaque = false
         window.contentView = root
         window.collectionBehavior = [.fullScreenPrimary]
-        window.center()
+        if bookmark == nil { window.center() }
         #if !GA_VERIFY
         window.setFrameAutosaveName("GitAssistantMain")
         #endif
@@ -169,24 +184,42 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
         dash.picker.pickRange = { [weak self] in self?.showRange() }
         dash.projectFilter.handler = { [weak self] in self?.showProjectFilter() }
         dash.export.handler = { [weak self] in self?.exportRecords() }
-        model.onUpdate = { [weak self] in self?.render() }
-        model.onError = { [weak self] title,message in self?.report(title,message) }
-        apps.report = model.onError
-        shortcuts.onChange = { [weak self] in self?.updateShortcutHints() }
+        if let bookmark {
+            window.setFrame(window.constrainFrameRect(bookmark.frame, to:window.screen), display:false)
+            sidebar.restore(bookmark.sidebar)
+            dash.restore(bookmark.dashboard)
+            self.bookmark = nil
+        }
         updateShortcutHints()
-        model.confirm = { [weak self] plan in await self?.confirm(plan) ?? false }
-        monitor.refresh = { [weak self] in self?.model.refresh(all:false) }
     }
 
     func show() {
-        window.makeKeyAndOrderFront(nil)
+        let rebuilding = window == nil
+        let editorSelection = bookmark?.sidebar.editorSelection
         if !started {
+            buildWindow()
             started = true
             model.start()
             NSApp.appearance = model.appearance.appKitAppearance
+        } else if rebuilding {
+            // showWindow activates the app immediately after show(). This read
+            // already covers that activation even if Git finishes first.
+            inForeground = true
+            model.resumeReads()
+            buildWindow()
+            render()
+        } else {
+            model.resumeReads()
+        }
+        window.makeKeyAndOrderFront(nil)
+        if let editorSelection, NSMaxRange(editorSelection) <= sidebar.search.input.stringValue.utf16.count {
+            sidebar.search.focus()
+            sidebar.search.input.currentEditor()?.selectedRange = editorSelection
+        } else if rebuilding {
             window.makeFirstResponder(nil)
-        } else { model.resumeReads() }
+        }
         monitorIfVisible()
+        presentNext()
     }
 
     func activation(_ active:Bool) {
@@ -195,10 +228,9 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
         let shouldRefresh = active && !inForeground
         inForeground = active
         monitorIfVisible()
-        if shouldRefresh && started && window.isVisible && !window.isMiniaturized {
+        if shouldRefresh && started && isPresented {
             if model.readsSuspended { model.resumeReads(); return }
-            model.updateCalendar()
-            model.refresh(all:true)
+            model.refreshForeground()
         }
     }
 
@@ -206,6 +238,7 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
         settingsView?.stopRecording()
         monitor.stop()
         model.suspendReads()
+        root?.dashboard.timeline.suspend()
     }
     func windowWillMiniaturize(_ notification:Notification) { suspendReads() }
     func windowDidResignKey(_ notification:Notification) { settingsView?.stopRecording() }
@@ -219,15 +252,27 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
         return true
     }
     func windowWillClose(_ notification:Notification) {
+        guard let window, notification.object as? NSWindow === window else { return }
         closePopup()
         suspendReads()
+        bookmark = (window.frame, sidebar.bookmark, dash.bookmark)
+        model.releaseClosedWindowData()
+        window.delegate = nil
+        #if !GA_VERIFY
+        window.setFrameAutosaveName("")
+        #endif
+        window.makeFirstResponder(nil)
+        window.contentView = nil
+        root = nil
+        self.window = nil
     }
     private func monitorIfVisible() {
         // A commit often happens in a terminal beside an inactive, visible window.
-        let enabled = window.isVisible && !window.isMiniaturized && !model.isSwitching && !model.readsSuspended
+        let enabled = isPresented && !model.isSwitching && !model.readsSuspended
         monitor.update(enabled ? model.snapshot : nil)
     }
     private func updateShortcutHints() {
+        guard root != nil else { return }
         sidebar.plus.toolTip = "添加项目  \(shortcuts[.add])"
         sidebar.add.toolTip = sidebar.plus.toolTip
         sidebar.settings.toolTip = "设置  \(shortcuts[.settings])"
@@ -236,6 +281,7 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
         dash.updateShortcutHints(shortcuts)
     }
     private func render() {
+        guard root != nil else { return }
         if popover != nil || dialog != nil, settingsView == nil,
            popupProject != model.path || (model.snapshot == nil && !model.allProjects) || model.blocksActions {
             closePopup()
@@ -248,13 +294,13 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
         if !model.isSwitching { presentNext() }
     }
     func importFolders(_ urls:[URL]) {
-        guard !model.blocksActions else { return }
+        guard root != nil, !model.blocksActions else { return }
         closePopup()
         sidebar.search.replace("")
         model.add(urls)
     }
     func addProjects() {
-        guard window.attachedSheet == nil, !model.blocksActions else { return }
+        guard let window, window.attachedSheet == nil, !model.blocksActions else { return }
         closePopup()
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
@@ -263,13 +309,14 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
         panel.canCreateDirectories = false
         panel.prompt = "添加项目"
         panel.message = "选择一个或多个本地 Git 项目文件夹"
-        panel.beginSheetModal(for:window) { [weak self] result in
-            if result == .OK { self?.importFolders(panel.urls) }
-            self?.presentNext()
+        panel.beginSheetModal(for:window) { [weak self, weak window] result in
+            guard let self, let window, window === self.window else { return }
+            if result == .OK { importFolders(panel.urls) }
+            presentNext()
         }
     }
     private func chooseApp(_ kind:AppKind, fromSettings:Bool = false) {
-        guard window.attachedSheet == nil, !model.blocksActions else { return }
+        guard let window, window.attachedSheet == nil, !model.blocksActions else { return }
         if !fromSettings { closePopup() }
         let panel = NSOpenPanel()
         panel.directoryURL = URL(fileURLWithPath:"/Applications",isDirectory:true)
@@ -278,8 +325,8 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
         panel.allowedContentTypes = [.applicationBundle]
         panel.prompt = fromSettings ? "选择" : "选择并打开"
         panel.message = kind == .terminal ? "请选择支持打开项目文件夹的终端应用" : "选择用于打开项目文件夹的编辑器"
-        panel.beginSheetModal(for:window) { [weak self] result in
-            guard let self else { return }
+        panel.beginSheetModal(for:window) { [weak self, weak window] result in
+            guard let self, let window, window === self.window else { return }
             if result == .OK, let url = panel.url {
                 if fromSettings { model.chooseApplication(url,for:kind) }
                 else { dash.chooseApplication(url,for:kind) }
@@ -297,15 +344,10 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
         root.overlay = overlay
         root.addSubview(overlay)
         root.layoutSubtreeIfNeeded()
-        window.recalculateKeyViewLoop()
-        // Keep Tab and Shift-Tab within the dialog, including when a control becomes enabled.
-        let controls = content.keyViews
-        for (index,control) in controls.enumerated() {
-            control.nextKeyView = controls[(index+1) % controls.count]
-        }
-        window.makeFirstResponder(controls.first { $0.acceptsFirstResponder && !$0.isHidden })
+        content.focusControls()
     }
     func closePopup() {
+        guard let root, let window else { return }
         if let overlay = root.overlay {
             root.overlay = nil
             window.makeFirstResponder(nil)
@@ -340,7 +382,7 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
         popup.show(relativeTo:anchor.bounds,of:anchor,preferredEdge:edge)
     }
     func showSettings() {
-        guard !model.blocksActions, window.attachedSheet == nil else { return }
+        guard let window, !model.blocksActions, window.attachedSheet == nil else { return }
         let view = SettingsView(loginItem:loginItem,bindings:shortcuts,apps:apps,appearance:model.appearance) {
             [weak self] in self?.report($0,$1)
         }
@@ -352,7 +394,7 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
         view.chooseTheme = { [weak self] theme in
             guard let self else { return }
             model.chooseTheme(theme)
-            root.redrawColors()
+            root?.redrawColors()
         }
         view.chooseApplication = { [weak self] kind,url in
             if let url { self?.model.chooseApplication(url,for:kind) }
@@ -362,7 +404,7 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
         presentDialog(view)
     }
     func branches() {
-        guard !model.blocksActions, window.attachedSheet == nil, let snapshot = model.snapshot else { return }
+        guard let window, !model.blocksActions, window.attachedSheet == nil, let snapshot = model.snapshot else { return }
         if dash.branchOpen { closePopup(); return }
         let view = Branches(snapshot:snapshot,preview:model.preview)
         view.close = { [weak self] in self?.closePopup() }
@@ -483,7 +525,7 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
         presentNext()
     }
     private func presentNext() {
-        guard !messages.isEmpty, alert == nil, window.attachedSheet == nil,
+        guard let window, !messages.isEmpty, alert == nil, window.attachedSheet == nil,
               !model.isSwitching, window.isVisible else { return }
         closePopup()
         let (title,message) = messages.removeFirst()
@@ -506,7 +548,7 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
     }
 
     private func confirm(_ plan:SwitchPlan) async -> Bool {
-        guard window.attachedSheet == nil, window.isVisible else { return false }
+        guard let window, window.attachedSheet == nil, window.isVisible else { return false }
         let prompt = NSAlert()
         prompt.messageText = "切换到「\(plan.target.localName)」？"
         prompt.alertStyle = .warning

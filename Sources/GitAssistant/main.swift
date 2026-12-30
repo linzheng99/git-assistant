@@ -31,19 +31,19 @@ final class AssistantDelegate: NSObject, NSApplicationDelegate, NSMenuItemValida
     }
     @objc private func updateTime() { main.model.updateCalendar() }
     @objc private func wake() {
-        main.model.updateCalendar()
-        if NSApp.isActive && main.window.isVisible && !main.window.isMiniaturized { main.model.refresh(all:true) }
+        if NSApp.isActive && main.isPresented { main.model.refreshForeground() }
+        else { main.model.updateCalendar() }
     }
     func applicationDidBecomeActive(_ notification:Notification) { main?.activation(true) }
     func applicationDidResignActive(_ notification:Notification) { main?.activation(false) }
     func applicationDidHide(_ notification:Notification) { main?.suspendReads() }
     func applicationDidUnhide(_ notification:Notification) {
-        if main.window.isVisible && !main.window.isMiniaturized { main.model.resumeReads() }
+        if main.isPresented { main.model.resumeReads() }
     }
     private func showWindow() {
         guard let main else { return }
         if NSApp.isHidden { NSApp.unhide(nil) }
-        if main.window.isMiniaturized { main.window.deminiaturize(nil) }
+        if main.window?.isMiniaturized == true { main.window?.deminiaturize(nil) }
         main.show()
         NSApp.activate(ignoringOtherApps:true)
     }
@@ -143,8 +143,8 @@ final class AssistantDelegate: NSObject, NSApplicationDelegate, NSMenuItemValida
             statusMenu.popUp(positioning:nil,at:NSPoint(x:0,y:bottom),in:button)
             return
         }
-        if NSApp.isActive && !NSApp.isHidden && main.window.isVisible && !main.window.isMiniaturized &&
-            main.window.attachedSheet == nil && !main.model.blocksActions {
+        if NSApp.isActive && !NSApp.isHidden && main.isPresented &&
+            main.window?.attachedSheet == nil && !main.model.blocksActions {
             if main.popover != nil { main.closePopup() }
             NSApp.hide(nil)
         } else {
@@ -204,9 +204,9 @@ final class AssistantDelegate: NSObject, NSApplicationDelegate, NSMenuItemValida
         if command == .showWindow { return true }
         guard !main.model.blocksActions else { return false }
         if command == .quit { return true }
-        guard main.dialog == nil, main.window.attachedSheet == nil else { return false }
+        guard main.dialog == nil, main.window?.attachedSheet == nil else { return false }
         if command == .settings { return true }
-        guard main.window.isVisible else { return false }
+        guard main.isVisible else { return false }
         switch command {
         case .add,.find: return true
         case .next,.previous,.refresh: return !main.model.library.paths.isEmpty
