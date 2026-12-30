@@ -220,7 +220,7 @@ final class ExportPreview: DialogContent, NSTableViewDataSource, NSTableViewDele
     }
 
     override func draw(_ dirtyRect:NSRect) {
-        Draw.rect(excel ? gridArea : textArea,NSColor(0x1A1A1F,alpha:0.53),12)
+        Draw.rect(excel ? gridArea : textArea,NSColor(light:.white,dark:NSColor(0x1A1A1F,alpha:0.53)),12)
         if excel {
             Draw.text("工作表",box(25,87,47,28),Fonts.ui(13),Ink.body)
             let total = group.map { "\($0.records.count) 次提交" } ?? "\(book.groups.count) 个项目 · \(book.count) 次提交"

@@ -7,25 +7,79 @@ extension NSColor {
                   green: CGFloat((rgb >> 8) & 0xff) / 255,
                   blue: CGFloat(rgb & 0xff) / 255, alpha: alpha)
     }
+
+    /// Resolve in the drawing appearance of the receiving view, including system changes.
+    convenience init(light: NSColor, dark: NSColor) {
+        self.init(name: nil) { appearance in
+            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+        }
+    }
+
+    convenience init(light: Int, dark: Int) {
+        self.init(light: NSColor(light), dark: NSColor(dark))
+    }
+}
+
+enum AccentTheme: String, CaseIterable {
+    case blue, purple, pink, orange, green, teal
+
+    struct Palette {
+        let name: String
+        let accent, strong, selection, top, bottom, hover, highlight: NSColor
+
+        init(_ name: String, _ accent: Int, _ strong: Int, _ selection: Int, lightText: Int, lightFill: Int) {
+            self.name = name
+            highlight = NSColor(accent)
+            self.accent = NSColor(light: lightText, dark: accent)
+            let day = NSColor(lightFill), night = NSColor(strong)
+            self.strong = NSColor(light: day, dark: night)
+            let tint = day.blended(withFraction: 0.89, of: .white) ?? day
+            self.selection = NSColor(light: tint, dark: NSColor(selection))
+            func shade(_ amount: CGFloat, _ color: NSColor) -> NSColor {
+                NSColor(light: day.blended(withFraction: amount, of: color) ?? day,
+                        dark: night.blended(withFraction: amount, of: color) ?? night)
+            }
+            top = shade(0.08, .white)
+            bottom = shade(0.08, .black)
+            hover = shade(0.15, .white)
+        }
+    }
+
+    var palette: Palette {
+        switch self {
+        case .blue:   return Palette("蓝色", 0x63B5FF, 0x0A84FF, 0x254569, lightText: 0x075EBF, lightFill: 0x006CD9)
+        case .purple: return Palette("紫色", 0xC0A0FF, 0x8954E8, 0x463364, lightText: 0x7033B9, lightFill: 0x7841D4)
+        case .pink:   return Palette("粉色", 0xFF9BCD, 0xD23B84, 0x60324C, lightText: 0xAA1A60, lightFill: 0xC32471)
+        case .orange: return Palette("橙色", 0xFFB467, 0xD56712, 0x64412C, lightText: 0xA54300, lightFill: 0xB54B00)
+        case .green:  return Palette("绿色", 0x7BDD99, 0x238948, 0x28543A, lightText: 0x137139, lightFill: 0x14793C)
+        case .teal:   return Palette("青色", 0x6BDDD8, 0x008485, 0x225253, lightText: 0x006B6C, lightFill: 0x007478)
+        }
+    }
 }
 
 enum Ink {
-    static let canvas = NSColor(0x262629)
-    static let sidebarGradient = [NSColor(0x303032), NSColor(0x232325), NSColor(0x1F1F21)]
-    static let panel = NSColor(0x323235)
-    static let surface = NSColor(0x323235)
-    static let button = NSColor(0x38383B)
-    static let border = NSColor(0x49494D)
-    static let rule = NSColor(0x48484C)
-    static let text = NSColor(0xF4F4F6)
-    static let body = NSColor(0xD5D5D9)
-    static let muted = NSColor(0xB4B4BB)
-    static let brand = NSColor(0xFFB45D)
-    static let accent = NSColor(0x63B5FF)
-    static let strong = NSColor(0x0A84FF)
-    static let selection = NSColor(0x254569)
-    static let pink = NSColor(0xFF839D)
-    static let good = NSColor(0x74DBA1)
+    static let canvas = NSColor(light: 0xF8F8FA, dark: 0x262629)
+    static let sidebarGradient = [NSColor(light: 0xF1F3F7, dark: 0x303032),
+                                  NSColor(light: 0xEDEFF3, dark: 0x232325),
+                                  NSColor(light: 0xE7E9EF, dark: 0x1F1F21)]
+    static let panel = NSColor(light: 0xFFFFFF, dark: 0x323235)
+    static let surface = panel
+    static let button = NSColor(light: 0xFFFFFF, dark: 0x38383B)
+    static let buttonHover = NSColor(light: 0xEEEEF2, dark: 0x454549)
+    static let border = NSColor(light: 0xD9D9E0, dark: 0x49494D)
+    static let rule = NSColor(light: 0xE0E1E6, dark: 0x48484C)
+    static let overlay = NSColor(light: .black, dark: .white)
+    static let text = NSColor(light: 0x1C1C20, dark: 0xF4F4F6)
+    static let body = NSColor(light: 0x42434C, dark: 0xD5D5D9)
+    static let muted = NSColor(light: 0x62636D, dark: 0xB4B4BB)
+    static let brand = NSColor(light: 0xA04A04, dark: 0xFFB45D)
+    static var theme: AccentTheme = .blue { didSet { palette = theme.palette } }
+    private(set) static var palette = theme.palette
+    static var accent: NSColor { palette.accent }
+    static var strong: NSColor { palette.strong }
+    static var selection: NSColor { palette.selection }
+    static let pink = NSColor(light: 0xBC2246, dark: 0xFF839D)
+    static let good = NSColor(light: 0x117241, dark: 0x74DBA1)
     static let tiles: [(Int, Int)] = [
         (0x518DFF, 0x3168F3), (0x8B68FF, 0x603EF2), (0x64CC8C, 0x35A978),
         (0xF879A0, 0xE8487B), (0x717BFF, 0x4550F2), (0x41C3D0, 0x2788AC),
@@ -33,18 +87,18 @@ enum Ink {
     ]
     static func category(_ kind: String) -> NSColor {
         switch kind {
-        case "feat": return NSColor(0x69D99B)
-        case "fix": return NSColor(0xFF895D)
-        case "refactor": return NSColor(0xB192FA)
-        case "style": return NSColor(0x71B6FF)
-        case "docs": return NSColor(0x71DAD7)
-        case "test": return NSColor(0xEAB2FF)
-        case "perf": return NSColor(0xB4D576)
-        case "revert": return NSColor(0xFF9F90)
-        case "chore": return NSColor(0x95AAD5)
-        case "ci", "build": return NSColor(0x8EC2CC)
-        case "merge": return NSColor(0x8B99F6)
-        default: return NSColor(0xAFB5C9)
+        case "feat": return NSColor(light: 0x087344, dark: 0x69D99B)
+        case "fix": return NSColor(light: 0xA93E13, dark: 0xFF895D)
+        case "refactor": return NSColor(light: 0x6533AC, dark: 0xB192FA)
+        case "style": return NSColor(light: 0x075FB1, dark: 0x71B6FF)
+        case "docs": return NSColor(light: 0x006A70, dark: 0x71DAD7)
+        case "test": return NSColor(light: 0x8F2E9B, dark: 0xEAB2FF)
+        case "perf": return NSColor(light: 0x496A10, dark: 0xB4D576)
+        case "revert": return NSColor(light: 0xB02B38, dark: 0xFF9F90)
+        case "chore": return NSColor(light: 0x415B88, dark: 0x95AAD5)
+        case "ci", "build": return NSColor(light: 0x326471, dark: 0x8EC2CC)
+        case "merge": return NSColor(light: 0x3B48A9, dark: 0x8B99F6)
+        default: return NSColor(light: 0x51596C, dark: 0xAFB5C9)
         }
     }
 }
@@ -116,14 +170,15 @@ enum Draw {
         ceil((string as NSString).size(withAttributes: [.font: font]).width)
     }
     static func text(_ string: String, _ r: NSRect, _ font: NSFont, _ color: NSColor = Ink.text,
-                     _ align: NSTextAlignment = .left, mode: NSLineBreakMode = .byTruncatingTail) {
+                     _ align: NSTextAlignment = .left, mode: NSLineBreakMode = .byTruncatingTail,
+                     measuredHeight: CGFloat? = nil) {
         guard r.width > 1, r.height > 1, !string.isEmpty else { return }
         let style = NSMutableParagraphStyle()
         style.alignment = align
         style.lineBreakMode = mode
         let attr = NSAttributedString(string: string, attributes:
             [.font: font, .foregroundColor: color, .paragraphStyle: style])
-        let height = ceil(attr.size().height)
+        let height = measuredHeight ?? ceil(attr.size().height)
         attr.draw(in: NSRect(x: r.minX, y: floor(r.midY - height / 2), width: r.width, height: height + 1))
     }
     static func icon(_ name: String, _ r: NSRect, _ color: NSColor = Ink.body,

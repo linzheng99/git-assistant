@@ -127,6 +127,7 @@ final class Workspace {
     func start() {
         do {
             library = try Library.load(from: file)
+            Ink.theme = library.theme.flatMap(AccentTheme.init(rawValue:)) ?? .blue
         } catch {
             canPersist = false
             onError("无法读取项目列表", "原有文件会保留，本次会话的项目列表暂不写入。\n\(file.path)\n\(error.localizedDescription)")
@@ -138,6 +139,23 @@ final class Workspace {
         guard canPersist else { return }
         do { try library.save(to: file) }
         catch { onError("无法保存项目列表", error.localizedDescription) }
+    }
+
+    func chooseTheme(_ theme: AccentTheme) {
+        guard theme != Ink.theme else { return }
+        Ink.theme = theme
+        library.theme = theme.rawValue
+        save()
+    }
+
+    var appearance: AppAppearance {
+        library.appearance.flatMap(AppAppearance.init(rawValue:)) ?? .system
+    }
+
+    func chooseAppearance(_ mode: AppAppearance) {
+        guard appearance != mode else { return }
+        library.appearance = mode.rawValue
+        save()
     }
 
     func chooseApplication(_ url:URL,for kind:AppKind) {

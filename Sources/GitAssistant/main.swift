@@ -7,7 +7,6 @@ final class AssistantDelegate: NSObject, NSApplicationDelegate, NSMenuItemValida
     private(set) var statusItem: NSStatusItem?
     let statusMenu = NSMenu(title:"Git Assistant")
     func applicationDidFinishLaunching(_ notification:Notification) {
-        NSApp.appearance = NSAppearance(named:.darkAqua)
         #if GA_VERIFY
         let file = Verification.file
         let loginItem = Verification.loginItem

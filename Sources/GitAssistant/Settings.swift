@@ -15,25 +15,34 @@ struct LoginItem {
 
 /// Shared content for the centered dialogs. The window draws the backdrop and panel.
 class DialogContent: Surface {
-    static let separator = NSColor.white.withAlphaComponent(0.11)
+    static let separator = Ink.overlay.withAlphaComponent(0.11)
     var keyViews: [NSView] { [] }
+    /// Keep Tab and Shift-Tab inside the dialog even as individual controls become enabled.
+    func focusControls() {
+        window?.recalculateKeyViewLoop()
+        let controls = keyViews
+        for (index,control) in controls.enumerated() {
+            control.nextKeyView = controls[(index+1) % controls.count]
+        }
+        window?.makeFirstResponder(controls.first { $0.acceptsFirstResponder && !$0.isHidden })
+    }
 
     func heading(_ title: String, subtitle: String, withLogo: Bool = false) {
         let x: CGFloat = withLogo ? 77 : 25
         let heading = NSTextField(labelWithString:title)
         heading.font = Fonts.ui(19,.semibold)
         heading.textColor = Ink.text
-        heading.frame = box(x-2,23,bounds.width-x-23,26)
+        heading.frame = box(x-2,withLogo ? 11 : 23,bounds.width-x-23,26)
         let caption = NSTextField(labelWithString:subtitle)
         caption.font = Fonts.ui(withLogo ? 12 : 13)
-        caption.textColor = withLogo ? Ink.brand : NSColor(0xC1C1C8)
-        caption.frame = box(x-2,withLogo ? 50 : 55,bounds.width-x-23,20)
+        caption.textColor = withLogo ? Ink.brand : Ink.muted
+        caption.frame = box(x-2,withLogo ? 35 : 55,bounds.width-x-23,20)
         addSubview(heading)
         addSubview(caption)
     }
 
     func group(_ rect: NSRect) {
-        Draw.rect(rect,NSColor.white.withAlphaComponent(0.05),13,stroke:Self.separator)
+        Draw.rect(rect,NSColor(light:.white,dark:.white.withAlphaComponent(0.05)),13,stroke:Self.separator)
     }
 
     func footer(_ button: ActionButton, _ title: String, primary: Bool = true, action: @escaping () -> Void) {
@@ -43,12 +52,12 @@ class DialogContent: Surface {
         button.keyEquivalent = primary ? "\r" : "\u{1b}"
         button.keyEquivalentModifierMask = []
         button.renderer = { rect,hot in
-            let top = primary ? NSColor(0x1B91FF) : NSColor.white.withAlphaComponent(0.16)
-            let bottom = primary ? NSColor(0x087AFF) : NSColor.white.withAlphaComponent(0.14)
+            let top = primary ? Ink.palette.top : NSColor(light:0xE7E7ED,dark:0x555559)
+            let bottom = primary ? Ink.palette.bottom : NSColor(light:0xDFE0E6,dark:0x505054)
             let path = NSBezierPath(roundedRect:rect,xRadius:15.5,yRadius:15.5)
             NSGradient(starting:top,ending:bottom)?.draw(in:path,angle:90)
-            if hot { Draw.rect(rect,NSColor.white.withAlphaComponent(0.09),15.5) }
-            Draw.text(title,rect,Fonts.ui(13.5,.medium),.white,.center)
+            if hot { Draw.rect(rect,Ink.overlay.withAlphaComponent(0.09),15.5) }
+            Draw.text(title,rect,Fonts.ui(13.5,.medium),primary ? .white : Ink.text,.center)
         }
         button.handler = action
         addSubview(button)
@@ -59,13 +68,19 @@ final class SettingsView: DialogContent {
     // Start on the panel itself, then skip it when tabbing between controls.
     override var acceptsFirstResponder: Bool { true }
     override var canBecomeKeyView: Bool { false }
-    override var keyViews: [NSView] { [self,toggle,manage] + appButtons + [reset] + keyButtons + [done] }
+    override var keyViews: [NSView] {
+        [self,toggle,manage] + appButtons + appearanceButtons + themeButtons + [reset] + keyButtons + [done]
+    }
     let toggle = NSSwitch()
     let manage = ActionButton("管理登录项")
     let done = ActionButton("完成")
     let detail = NSTextField(labelWithString:"")
     var close: () -> Void = {}
     var chooseApplication: (AppKind,URL?) -> Void = { _,_ in }
+    var chooseAppearance: (AppAppearance) -> Void = { _ in }
+    var chooseTheme: (AccentTheme) -> Void = { _ in }
+    private(set) var appearanceButtons: [ActionButton] = []
+    private(set) var themeButtons: [ActionButton] = []
     private let loginItem: LoginItem
     private let bindings: Shortcuts
     private let apps: ExternalApps
@@ -77,15 +92,16 @@ final class SettingsView: DialogContent {
     private var monitor: Any?
     private let hint = NSTextField(labelWithString:"")
     private let report: (String,String) -> Void
-    private let general = box(25,86,550,158)
-    private var shortcuts: NSRect { box(25,general.maxY+46,550,196) }
+    private let general = box(25,62,570,276)
+    private var shortcuts: NSRect { box(25,general.maxY+36,570,180) }
 
-    init(loginItem:LoginItem, bindings:Shortcuts, apps:ExternalApps, report:@escaping (String,String) -> Void) {
+    init(loginItem:LoginItem, bindings:Shortcuts, apps:ExternalApps, appearance:AppAppearance,
+         report:@escaping (String,String) -> Void) {
         self.loginItem = loginItem
         self.bindings = bindings
         self.apps = apps
         self.report = report
-        super.init(frame:box(0,0,600,552))
+        super.init(frame:box(0,0,620,608))
         setAccessibilityLabel("Git Assistant 设置")
         let info = Bundle.main.infoDictionary
         let version = info?["CFBundleShortVersionString"] as? String
@@ -93,18 +109,20 @@ final class SettingsView: DialogContent {
         let caption = version.map { "版本 \($0)" + (build.map { " (\($0))" } ?? "") } ?? "开发版"
         heading("Git Assistant 设置",subtitle:caption,withLogo:true)
         manage.configure("管理登录项",icon:"arrow.up.right.square",size:12,color:Ink.accent)
-        manage.frame = box(396,general.minY+17,104,31)
+        manage.frame = box(general.maxX-179,general.minY+11,104,31)
         manage.handler = loginItem.openSettings
-        let title = label("开机自动启动",box(39,general.minY+12,302,22),Fonts.ui(14,.medium))
+        let title = label("开机自动启动",box(39,general.minY+6,302,22),Fonts.ui(14,.medium))
         detail.font = Fonts.ui(12)
-        detail.frame = box(39,general.minY+35,350,20)
+        detail.frame = box(39,general.minY+28,350,20)
         toggle.setAccessibilityLabel(title.stringValue)
         toggle.target = self
         toggle.action = #selector(toggleLogin)
         toggle.sizeToFit()
-        toggle.frame.origin = NSPoint(x:bounds.width-39-toggle.frame.width,y:general.minY+33-toggle.frame.height/2)
+        toggle.frame.origin = NSPoint(x:bounds.width-39-toggle.frame.width,y:general.minY+27-toggle.frame.height/2)
         [detail,toggle,manage].forEach { addSubview($0) }
         addApplications()
+        addAppearances(appearance)
+        addThemes()
         hint.frame = box(25,bounds.height-45,456,20)
         hint.font = Fonts.ui(12)
         addSubview(hint)
@@ -125,14 +143,14 @@ final class SettingsView: DialogContent {
     }
     private func addApplications() {
         for (index,kind) in AppKind.allCases.enumerated() {
-            let y = general.minY+66+CGFloat(index)*46
+            let y = general.minY+54+CGFloat(index)*38
             let title = "默认\(kind.rawValue)"
-            label(title,box(39,y+12,230,22),Fonts.ui(14,.medium))
+            label(title,box(39,y+8,230,22),Fonts.ui(14,.medium))
             let button = ActionButton(title)
-            button.frame = box(general.maxX-204,y+8,190,30)
+            button.frame = box(general.maxX-204,y+4,190,30)
             button.showHover = false
             button.renderer = { [choice = apps[kind]] rect,hot in
-                Draw.rect(rect,.white.withAlphaComponent(hot ? 0.19 : 0.11),7)
+                Draw.rect(rect,Ink.overlay.withAlphaComponent(hot ? 0.15 : 0.08),7)
                 choice.drawIcon(in:box(8,5,20,20))
                 Draw.text(choice.current?.name ?? "选择应用…",box(35,0,rect.width-62,rect.height),Fonts.ui(13,.medium))
                 Draw.icon("chevron.up.chevron.down",box(rect.width-22,8,14,14),Ink.body)
@@ -158,16 +176,77 @@ final class SettingsView: DialogContent {
     func applicationMenu(_ kind:AppKind) -> NSMenu {
         apps[kind].menu { [weak self] in self?.chooseApplication(kind,$0) }
     }
+    private func addAppearances(_ appearance:AppAppearance) {
+        let y = general.minY+130
+        label("外观",box(39,y+42,130,22),Fonts.ui(14,.medium))
+        // A separate radio group keeps AppKit from clearing the accent selection.
+        let previews = Surface(frame:box(general.maxX-12-370,y+4,370,98))
+        addSubview(previews)
+        for (index,mode) in AppAppearance.allCases.enumerated() {
+            let button = ActionButton(mode.title)
+            button.frame = box(CGFloat(index)*127,0,116,98)
+            button.setButtonType(.radio)
+            button.state = mode == appearance ? .on : .off
+            button.showHover = false
+            button.hoverRadius = 12
+            button.renderer = { [weak button] rect,hot in
+                mode.drawPreview(in:rect,selected:button?.state == .on,hovered:hot)
+            }
+            button.handler = { [weak self] in
+                guard let self else { return }
+                chooseAppearance(mode)
+                for (option,control) in zip(AppAppearance.allCases,appearanceButtons) {
+                    control.state = option == mode ? .on : .off
+                    control.needsDisplay = true
+                }
+            }
+            appearanceButtons.append(button)
+            previews.addSubview(button)
+        }
+    }
+    private func addThemes() {
+        let y = general.maxY - 40
+        label("强调色",box(39,y+9,58,22),Fonts.ui(14,.medium))
+        let current = label(Ink.palette.name,box(98,y+10,94,20),Fonts.ui(13),Ink.muted)
+        for (index,theme) in AccentTheme.allCases.enumerated() {
+            let palette = theme.palette
+            let button = ActionButton("强调色 " + palette.name)
+            button.frame = box(general.maxX-204+CGFloat(index)*32,y+5,30,30)
+            button.setButtonType(.radio)
+            button.showHover = false
+            button.hoverRadius = 15
+            button.toolTip = palette.name
+            button.renderer = { rect,hot in
+                let selected = theme == Ink.theme
+                if selected {
+                    Draw.rect(rect.insetBy(dx:1,dy:1),.clear,14,stroke:palette.accent,width:2)
+                }
+                Draw.rect(rect.insetBy(dx:5,dy:5),hot ? palette.hover : palette.strong,10)
+                if selected { Draw.icon("checkmark",rect.insetBy(dx:9,dy:9),.white,weight:.bold) }
+            }
+            button.state = theme == Ink.theme ? .on : .off
+            button.handler = { [weak self] in
+                guard let self else { return }
+                chooseTheme(theme)
+                current.stringValue = Ink.palette.name
+                for (option,control) in zip(AccentTheme.allCases,themeButtons) {
+                    control.state = option == Ink.theme ? .on : .off
+                }
+            }
+            themeButtons.append(button)
+            addSubview(button)
+        }
+    }
     private func addShortcuts(_ items: [NSMenuItem]) {
-        label("常用快捷键",box(25,shortcuts.minY-30,240,22),Fonts.ui(14,.semibold))
-        reset.frame = box(shortcuts.maxX-88,shortcuts.minY-34,92,29)
+        label("常用快捷键",box(25,shortcuts.minY-29,240,22),Fonts.ui(14,.semibold))
+        reset.frame = box(shortcuts.maxX-88,shortcuts.minY-33,92,29)
         reset.handler = { [weak self] in self?.resetShortcuts() }
         addSubview(reset)
         let column = shortcuts.width/2
         let rows = (items.count+1)/2
         for (index,item) in items.enumerated() {
             let x = shortcuts.minX + CGFloat(index/rows)*column
-            let y = shortcuts.minY + 8 + CGFloat(index%rows)*30
+            let y = shortcuts.minY + 8 + CGFloat(index%rows)*27
             let name = item.title.trimmingCharacters(in:CharacterSet(charactersIn:"…"))
             label(name,box(x+16,y+6,column-128,20),Fonts.ui(13),Ink.body)
             let cap = ActionButton("修改\(name)快捷键")
@@ -178,7 +257,7 @@ final class SettingsView: DialogContent {
             cap.renderer = { [weak self,weak cap] rect,hot in
                 guard let cap else { return }
                 let active = self?.recording === item
-                Draw.rect(rect,active ? Ink.selection : .white.withAlphaComponent(hot ? 0.18 : 0.1),6,
+                Draw.rect(rect,active ? Ink.selection : Ink.overlay.withAlphaComponent(hot ? 0.15 : 0.08),6,
                           stroke:active ? Ink.accent : nil)
                 Draw.text(cap.title,rect,Fonts.ui(13,.medium),active ? Ink.accent : Ink.text,.center)
             }
@@ -205,7 +284,7 @@ final class SettingsView: DialogContent {
             cap.title = recording === item ? "按下组合键" : bindings[command]
             cap.setAccessibilityValue(cap.title)
             let width = max(48,ceil(Draw.width(cap.title,Fonts.ui(13,.medium)))+18)
-            cap.frame = box(cap.frame.maxX-width,cap.frame.minY,width,24)
+            cap.frame = box(cap.frame.maxX-width,cap.frame.minY,width,cap.frame.height)
             cap.needsDisplay = true
         }
         hint.textColor = Ink.muted
@@ -282,10 +361,9 @@ final class SettingsView: DialogContent {
         }
     }
     override func draw(_ dirtyRect:NSRect) {
-        Draw.logo(box(25,26,40,40))
+        Draw.logo(box(25,12,40,40))
         group(general)
-        for button in appButtons {
-            let y = button.frame.minY-8
+        for y in appButtons.map({ $0.frame.minY-4 }) + [general.minY+130,general.maxY-40] {
             Draw.line(general.minX+16,y,general.maxX-16,y,color:Self.separator)
         }
         group(shortcuts)

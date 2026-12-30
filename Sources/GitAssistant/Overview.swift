@@ -116,7 +116,7 @@ final class PeriodPicker: Surface {
     init(_ model: Workspace) {
         self.model = model
         super.init(frame: .zero)
-        marker.fill = NSColor(0x67676C)
+        marker.fill = NSColor(light:0xFFFFFF,dark:0x67676C)
         marker.radius = 7
         addSubview(marker)
         for p in Period.allCases {
@@ -212,12 +212,12 @@ final class PeriodPicker: Surface {
     }
     override func draw(_ dirtyRect: NSRect) {
         let r = tabs
-        Draw.rect(r,NSColor.white.withAlphaComponent(0.075),9,stroke:NSColor.white.withAlphaComponent(0.06),width:0.6)
+        Draw.rect(r,Ink.overlay.withAlphaComponent(0.075),9,stroke:Ink.overlay.withAlphaComponent(0.06),width:0.6)
         let step = (r.width-4)/CGFloat(segments.count)
         let index = selection
         for i in 1..<segments.count where index != i && index != i-1 {
             let x = round(2+step*CGFloat(i))+0.5
-            Draw.line(x,r.midY-6.5,x,r.midY+6.5,color:NSColor.white.withAlphaComponent(0.125))
+            Draw.line(x,r.midY-6.5,x,r.midY+6.5,color:Ink.overlay.withAlphaComponent(0.125))
         }
     }
 }

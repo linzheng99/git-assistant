@@ -6,6 +6,8 @@ public struct Library: Codable, Equatable, Sendable {
     public var mineOnly = true
     public var editor: String?
     public var terminal: String?
+    public var theme: String?
+    public var appearance: String?
     /// nil follows the entire library, including future additions. An empty saved
     /// subset means all previously selected projects were removed.
     public private(set) var recentPaths: [String]?

@@ -392,11 +392,17 @@ extension RepositoryTests {
         try Data(legacy.utf8).write(to: file)
         var library = try Library.load(from: file)
         XCTAssertNil(library.terminal)
+        XCTAssertNil(library.theme)
+        XCTAssertNil(library.appearance)
+        library.theme = "purple"
+        library.appearance = "light"
         library.terminal = "/Applications/iTerm.app"
         try library.save(to: file)
 
         var restored = try Library.load(from: file)
         XCTAssertEqual(restored.terminal, "/Applications/iTerm.app")
+        XCTAssertEqual(restored.theme, "purple")
+        XCTAssertEqual(restored.appearance, "light")
         XCTAssertEqual(restored.editor, "/Applications/Visual Studio Code.app")
         XCTAssertEqual(restored.selected, "/work/repo")
         XCTAssertFalse(restored.mineOnly)

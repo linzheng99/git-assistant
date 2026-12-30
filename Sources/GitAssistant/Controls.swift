@@ -44,7 +44,9 @@ class ActionButton: NSButton {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: .zero, options: [.activeInKeyWindow,.inVisibleRect,.mouseEnteredAndExited],
+        let trackingMode: NSTrackingArea.Options = window?.styleMask.contains(.nonactivatingPanel) == true
+            ? .activeAlways : .activeInKeyWindow
+        let area = NSTrackingArea(rect: .zero, options: [trackingMode,.inVisibleRect,.mouseEnteredAndExited],
                                   owner: self, userInfo: nil)
         addTrackingArea(area)
         tracking = area
@@ -64,21 +66,21 @@ class ActionButton: NSButton {
         let hot = (hovered || isHighlighted) && isEnabled
         NSGraphicsContext.saveGraphicsState()
         if !isEnabled && dimWhenDisabled { NSGraphicsContext.current?.cgContext.setAlpha(0.42) }
-        if hot && showHover { Draw.rect(bounds, NSColor.white.withAlphaComponent(0.06), hoverRadius) }
+        if hot && showHover { Draw.rect(bounds, Ink.overlay.withAlphaComponent(0.06), hoverRadius) }
         renderer?(bounds, hot)
         if isHighlighted && isEnabled { Draw.rect(bounds, NSColor.black.withAlphaComponent(0.14), hoverRadius) }
         NSGraphicsContext.restoreGraphicsState()
     }
     func configure(_ name: String, icon: String? = nil, style: ButtonStyle = .plain, size: CGFloat = 14,
-                   color: NSColor? = nil, arrow: Bool = false) {
+                   color: @autoclosure @escaping () -> NSColor? = nil, arrow: Bool = false) {
         setLabel(name)
         showHover = style == .plain
         renderer = { r, hot in
-            let fg = color ?? (style == .primary ? .white : Ink.text)
+            let fg = color() ?? (style == .primary ? .white : Ink.text)
             if style == .primary {
-                Draw.rect(r, hot ? NSColor(0x269AFF) : Ink.strong, r.height / 2)
+                Draw.rect(r, hot ? Ink.palette.hover : Ink.strong, r.height / 2)
             } else if style == .outlined {
-                Draw.rect(r, hot ? NSColor(0x454549) : Ink.button, r.height / 2, stroke: Ink.border)
+                Draw.rect(r, hot ? Ink.buttonHover : Ink.button, r.height / 2, stroke: Ink.border)
             }
             let font = Fonts.ui(size, style == .primary ? .semibold : .medium)
             let iw: CGFloat = icon == nil ? 0 : size+5
@@ -153,8 +155,8 @@ final class SearchBox: Surface, NSTextFieldDelegate {
         clear.frame = box(bounds.width-28, bounds.midY-12, 24, 24)
     }
     override func draw(_ dirtyRect: NSRect) {
-        Draw.rect(bounds, NSColor.black.withAlphaComponent(0.14), 10,
-                  stroke: editing ? Ink.accent : NSColor.white.withAlphaComponent(0.12), width: editing ? 1.5 : 1)
+        Draw.rect(bounds, NSColor(light:.white.withAlphaComponent(0.75),dark:.black.withAlphaComponent(0.14)), 10,
+                  stroke: editing ? Ink.accent : Ink.overlay.withAlphaComponent(0.12), width: editing ? 1.5 : 1)
         Draw.icon("magnifyingglass", box(10,bounds.midY-7.5,15,15), Ink.body, weight: .regular)
     }
     func controlTextDidChange(_ obj: Notification) {
@@ -188,10 +190,10 @@ func motionAllowed() -> Bool {
 }
 
 final class Marker: Surface {
-    var fill = Ink.accent
+    var fill: NSColor?
     var radius: CGFloat = 1.5
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override func draw(_ dirtyRect: NSRect) { Draw.rect(bounds, fill, radius) }
+    override func draw(_ dirtyRect: NSRect) { Draw.rect(bounds, fill ?? Ink.accent, radius) }
     func place(_ next: NSRect, animate: Bool) {
         if frame == next { return }
         if animate && motionAllowed() && frame.width > 0 && window != nil {

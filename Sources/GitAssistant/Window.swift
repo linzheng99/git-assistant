@@ -21,17 +21,18 @@ final class DialogOverlay: Surface {
                                        y:floor(bounds.midY-content.bounds.midY)))
     }
     override func draw(_ dirtyRect: NSRect) {
-        Draw.rect(bounds, NSColor(0x08080C,alpha:0.41))
+        Draw.rect(bounds, NSColor(light:NSColor(0x142033,alpha:0.20),dark:NSColor(0x08080C,alpha:0.41)))
         NSGraphicsContext.saveGraphicsState()
         let shadow = NSShadow()
         shadow.shadowOffset = NSSize(width:0,height:-13)
         shadow.shadowBlurRadius = 35
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.61)
+        shadow.shadowColor = NSColor(light:.black.withAlphaComponent(0.23),dark:.black.withAlphaComponent(0.61))
         shadow.set()
-        Draw.rect(content.frame, NSColor(0x303034), 23)
+        let base = NSColor(light:0xF1F2F6,dark:0x303034)
+        Draw.rect(content.frame, base, 23)
         NSGraphicsContext.restoreGraphicsState()
-        Draw.gradient(content.frame,from:NSColor(0x414145),to:NSColor(0x303034),radius:23)
-        Draw.rect(content.frame,.clear,23,stroke:NSColor.white.withAlphaComponent(0.24))
+        Draw.gradient(content.frame,from:NSColor(light:0xFAFAFC,dark:0x414145),to:base,radius:23)
+        Draw.rect(content.frame,.clear,23,stroke:NSColor(light:.black.withAlphaComponent(0.13),dark:.white.withAlphaComponent(0.24)))
     }
     override func mouseDown(with event: NSEvent) {
         if !content.frame.contains(convert(event.locationInWindow,from:nil)) { dismiss() }
@@ -71,6 +72,17 @@ final class WorkspaceView: Surface {
         registerForDraggedTypes([.fileURL])
     }
     required init?(coder:NSCoder) { fatalError() }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        redrawColors()
+    }
+    func redrawColors() {
+        func redraw(_ view: NSView) {
+            view.needsDisplay = true
+            view.subviews.forEach(redraw)
+        }
+        redraw(self)
+    }
     override func layout() {
         super.layout()
         let width = min(302,max(230,round(bounds.width * 0.254)))
@@ -139,7 +151,6 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
         window.titlebarSeparatorStyle = .none
         window.backgroundColor = .clear
         window.isOpaque = false
-        window.appearance = NSAppearance(named:.darkAqua)
         window.contentView = root
         window.collectionBehavior = [.fullScreenPrimary]
         window.center()
@@ -172,6 +183,7 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
         if !started {
             started = true
             model.start()
+            NSApp.appearance = model.appearance.appKitAppearance
             window.makeFirstResponder(nil)
         } else { model.resumeReads() }
         monitorIfVisible()
@@ -321,7 +333,6 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
         popup.contentViewController = controller
         popup.contentSize = view.frame.size
         popup.behavior = .transient
-        popup.appearance = window.appearance
         popup.delegate = self
         popover = popup
         popupProject = model.path
@@ -330,7 +341,19 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
     }
     func showSettings() {
         guard !model.blocksActions, window.attachedSheet == nil else { return }
-        let view = SettingsView(loginItem:loginItem,bindings:shortcuts,apps:apps) { [weak self] in self?.report($0,$1) }
+        let view = SettingsView(loginItem:loginItem,bindings:shortcuts,apps:apps,appearance:model.appearance) {
+            [weak self] in self?.report($0,$1)
+        }
+        view.chooseAppearance = { [weak self] mode in
+            guard let self else { return }
+            model.chooseAppearance(mode)
+            NSApp.appearance = mode.appKitAppearance
+        }
+        view.chooseTheme = { [weak self] theme in
+            guard let self else { return }
+            model.chooseTheme(theme)
+            root.redrawColors()
+        }
         view.chooseApplication = { [weak self] kind,url in
             if let url { self?.model.chooseApplication(url,for:kind) }
             else { self?.chooseApp(kind,fromSettings:true) }

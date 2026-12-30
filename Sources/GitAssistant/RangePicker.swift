@@ -95,7 +95,7 @@ final class RangePicker: DialogContent {
         for (title,picker) in [("开始日期",start),("结束日期",end)] {
             let y = picker.frame.midY
             Draw.text(title,box(39,y-12,100,24),Fonts.ui(14,.medium))
-            Draw.rect(box(picker.frame.minX-7,y-14.5,picker.frame.width+34,29),NSColor.white.withAlphaComponent(0.07),6)
+            Draw.rect(box(picker.frame.minX-7,y-14.5,picker.frame.width+34,29),Ink.overlay.withAlphaComponent(0.07),6)
         }
     }
 }
