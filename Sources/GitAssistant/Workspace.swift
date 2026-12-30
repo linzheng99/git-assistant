@@ -249,6 +249,16 @@ final class Workspace {
         catch { onError("无法保存项目列表", error.localizedDescription) }
     }
 
+    func chooseRecentProjects(_ paths: Set<String>) {
+        library.chooseRecentProjects(paths)
+        save()
+    }
+
+    func chooseRecentAuthor(_ mineOnly: Bool) {
+        library.recentMineOnly = mineOnly
+        save()
+    }
+
     func chooseTheme(_ theme: AccentTheme) {
         guard theme != Ink.theme else { return }
         Ink.theme = theme

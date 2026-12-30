@@ -16,13 +16,15 @@ final class ProjectPicker: DialogContent {
     private let empty = NSTextField(labelWithString:"没有匹配的项目")
     private let warning = NSTextField(labelWithString:"请至少选择一个项目")
     private var count = ""
+    private let compact: Bool
 
-    init(projects: [(path:String, name:String)], subset: Set<String>?) {
+    init(projects: [(path:String, name:String)], subset: Set<String>?, compactHeight: CGFloat? = nil) {
         paths = projects.map(\.path)
-        super.init(frame:box(0,0,454,542))
-        heading("选择统计项目",subtitle:"只统计勾选的项目，导出时按项目分组。")
+        compact = compactHeight != nil
+        super.init(frame:box(0,0,compact ? 332 : 454,compactHeight ?? 542))
+        if !compact { heading("选择统计项目",subtitle:"只统计勾选的项目，导出时按项目分组。") }
         search.frame = box(25,92,404,34)
-        search.input.setAccessibilityLabel("搜索统计项目")
+        search.input.setAccessibilityLabel(compact ? "搜索菜单栏项目" : "搜索统计项目")
         search.changed = { [weak self] _ in self?.filter() }
         search.escape = { [weak self] in self?.cancel() }
         search.enter = { [weak self] in self?.confirm.performClick(nil) }
@@ -36,7 +38,7 @@ final class ProjectPicker: DialogContent {
             guard let self else { return }
             Draw.icon("square.3.layers.3d",box(15,12,20,19),Ink.body)
             Draw.text("全选",box(47,0,100,43),Fonts.ui(14,.medium))
-            Draw.text(count,box(150,0,209,43),Fonts.ui(12.5),NSColor(0xC2C2CB),.right)
+            if !compact { Draw.text(count,box(150,0,209,43),Fonts.ui(12.5),Ink.muted,.right) }
             Self.checkbox(all)
         }
         scroll.frame = box(25,182,404,287)
@@ -73,6 +75,15 @@ final class ProjectPicker: DialogContent {
             guard let self else { return }
             select(Set(zip(paths,rows).compactMap { path,row in row.state == .on ? path : nil }))
         }
+        if let height = compactHeight {
+            search.frame = box(14,42,304,30)
+            all.frame = box(14,74,304,43)
+            scroll.frame = box(14,117,304,height-172)
+            empty.frame = box(14,126,304,22)
+            warning.frame = box(14,height-37,152,20)
+            dismiss.frame = box(176,height-42,66,29)
+            confirm.frame = box(251,height-42,66,29)
+        }
         filter()
         updateSelection()
     }
@@ -104,6 +115,7 @@ final class ProjectPicker: DialogContent {
         let selected = rows.filter { $0.state == .on }.count
         all.state = selected == 0 ? .off : (selected == rows.count ? .on : .mixed)
         count = "已选 \(selected) / \(rows.count) 个项目"
+        if compact { needsDisplay = true }
         all.setAccessibilityLabel("全选，"+count)
         all.needsDisplay = true
         warning.isHidden = selected > 0
@@ -114,14 +126,22 @@ final class ProjectPicker: DialogContent {
     private static func checkbox(_ button: NSButton) {
         let rect = box(button.bounds.width-31,button.bounds.midY-8.5,17,17)
         if button.state == .off {
-            Draw.rect(rect,NSColor.white.withAlphaComponent(0.1),5,stroke:NSColor.white.withAlphaComponent(0.22))
+            Draw.rect(rect,Ink.overlay.withAlphaComponent(0.07),5,stroke:Ink.overlay.withAlphaComponent(0.22))
         } else {
-            Draw.rect(rect,NSColor(0x1486FF),5)
+            Draw.rect(rect,Ink.strong,5)
             Draw.icon(button.state == .mixed ? "minus" : "checkmark",rect.insetBy(dx:2,dy:2),.white,weight:.bold)
         }
     }
 
     override func draw(_ dirtyRect:NSRect) {
+        if compact {
+            Draw.rect(bounds,Ink.panel,14,stroke:Ink.border)
+            Draw.text("筛选项目",box(16,0,126,42),Fonts.ui(14,.semibold))
+            Draw.text(count,box(144,0,172,42),Fonts.ui(12),Ink.muted,.right)
+            Draw.line(14,116.5,318,116.5,color:Self.separator)
+            Draw.line(14,bounds.height-54.5,318,bounds.height-54.5,color:Self.separator)
+            return
+        }
         group(box(25,139,404,330))
         Draw.line(25,181.5,429,181.5,color:Self.separator)
     }

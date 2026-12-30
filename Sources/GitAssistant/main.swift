@@ -6,6 +6,17 @@ final class AssistantDelegate: NSObject, NSApplicationDelegate, NSMenuItemValida
     private var main: MainWindow!
     private(set) var statusItem: NSStatusItem?
     let statusMenu = NSMenu(title:"Git Assistant")
+    lazy var recentMenu = RecentMenu(menu:statusMenu,model:main.model)
+    private var panel: RecentPanel?
+    var recentPanel: RecentPanel {
+        if let panel { return panel }
+        let panel = RecentPanel(model:main.model) { [weak self] settings in
+            self?.showWindow()
+            if settings { self?.main.showSettings() }
+        }
+        self.panel = panel
+        return panel
+    }
     func applicationDidFinishLaunching(_ notification:Notification) {
         #if GA_VERIFY
         let file = Verification.file
@@ -42,6 +53,7 @@ final class AssistantDelegate: NSObject, NSApplicationDelegate, NSMenuItemValida
     }
     private func showWindow() {
         guard let main else { return }
+        panel?.close()
         if NSApp.isHidden { NSApp.unhide(nil) }
         if main.window?.isMiniaturized == true { main.window?.deminiaturize(nil) }
         main.show()
@@ -53,7 +65,7 @@ final class AssistantDelegate: NSObject, NSApplicationDelegate, NSMenuItemValida
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { false }
     func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply {
-        guard main?.model.blocksActions != true, (main?.pendingExports ?? 0) == 0 else {
+        guard main?.model.blocksActions != true, (main?.pendingExports ?? 0) == 0, panel?.saving != true else {
             NSSound.beep()
             return .terminateCancel
         }
@@ -128,7 +140,7 @@ final class AssistantDelegate: NSObject, NSApplicationDelegate, NSMenuItemValida
         command(statusMenu,"退出 Git Assistant","q",.quit)
         let item = NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
         item.button?.image = Self.squirrelIcon()
-        item.button?.toolTip = "Git Assistant · 单击显示或隐藏，右键打开菜单"
+        item.button?.toolTip = "Git Assistant · 单击查看最近 10 条提交，右键打开快捷菜单"
         item.button?.setAccessibilityLabel("Git Assistant")
         item.button?.target = self
         item.button?.action = #selector(statusClicked(_:))
@@ -138,18 +150,13 @@ final class AssistantDelegate: NSObject, NSApplicationDelegate, NSMenuItemValida
     }
 
     @objc private func statusClicked(_ button:NSStatusBarButton) {
+        guard panel?.saving != true else { return }
         if let event = NSApp.currentEvent, event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
-            let bottom = button.isFlipped ? button.bounds.maxY : button.bounds.minY
-            statusMenu.popUp(positioning:nil,at:NSPoint(x:0,y:bottom),in:button)
+            panel?.close()
+            recentMenu.popUp(at:button)
             return
         }
-        if NSApp.isActive && !NSApp.isHidden && main.isPresented &&
-            main.window?.attachedSheet == nil && !main.model.blocksActions {
-            if main.popover != nil { main.closePopup() }
-            NSApp.hide(nil)
-        } else {
-            showWindow()
-        }
+        recentPanel.toggle(at:button)
     }
 
     // Trace the squirrel from Squirrel.png at menu bar size, with wider cutouts for the eye and fork.
