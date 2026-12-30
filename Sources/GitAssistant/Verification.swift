@@ -1,5 +1,6 @@
 #if GA_VERIFY
 import AppKit
+import Carbon.HIToolbox
 import GitCore
 import ServiceManagement
 
@@ -114,6 +115,7 @@ enum Verification {
         return list
     }
     static func run(_ main:MainWindow) async {
+        if ProcessInfo.processInfo.environment["GA_VERIFY_PERFORMANCE"] == "1" { await performance(main) }
         do { try await exercise(main) }
         catch { fail(error.localizedDescription) }
         main.monitor.stop()
@@ -165,6 +167,9 @@ enum Verification {
             let item = group.addItem(withTitle:command.rawValue,action:nil,keyEquivalent:key)
             item.identifier = NSUserInterfaceItemIdentifier(command.rawValue)
         }
+        let panel = group.addItem(withTitle:"菜单栏面板",action:nil,keyEquivalent:"g")
+        panel.identifier = NSUserInterfaceItemIdentifier(AppCommand.panel.rawValue)
+        panel.keyEquivalentModifierMask = [.control,.option]
         return Shortcuts(menu:menu,status:NSMenu(),file:url)
     }
     static func checkSettings(_ main:MainWindow) async throws {
@@ -393,23 +398,196 @@ enum Verification {
         main.alert?.buttons.first?.performClick(nil)
         await until("Dismiss login item error") { main.alert == nil && main.window.attachedSheet == nil }
     }
-    static func checkStatusItem(_ main:MainWindow) async {
+    static func checkTheme(_ main:MainWindow) async throws {
+        main.showSettings()
+        guard let view = main.dialog as? SettingsView else { fail("Missing theme controls") }
+        require(Ink.theme == .blue && view.themeButtons.count == 6 && view.themeButtons[0].state == .on,
+                "Default to blue with six accent choices")
+        let options = view.appearanceButtons
+        require(options.map { $0.accessibilityLabel() } == ["浅色","深色","跟随系统"] &&
+                options.map(\.state) == [.off,.off,.on] && NSApp.appearance == nil && main.window.appearance == nil,
+                "Default to system appearance and offer three preview buttons in macOS order")
+        options[0].performClick(nil)
+        await until("Switch the entire window to light appearance") {
+            main.root.effectiveAppearance.bestMatch(from:[.aqua,.darkAqua]) == .aqua && NSApp.appearance?.name == .aqua
+        }
+        require(options.map(\.state) == [.on,.off,.off] && view.themeButtons[0].state == .on,
+                "Appearance and accent have separate radio groups")
+        try await shot(main,"26-LightSettings")
+        view.themeButtons[1].performClick(nil)
+        let preferences = try Library.load(from:file)
+        require(Ink.theme == .purple && preferences.theme == "purple" && preferences.appearance == "light" &&
+                options[0].state == .on && main.dialog === view &&
+                view.themeButtons.filter { $0.state == .on } == [view.themeButtons[1]],
+                "Persist the accent and appearance independently without dismissing settings")
+        Ink.theme = .blue
+        let restored = Workspace(file:file)
+        restored.start()
+        require(Ink.theme == .purple && restored.appearance == .light, "Restore both appearance preferences on startup")
+        options[1].performClick(nil)
+        await until("Switch the entire window to dark appearance") {
+            main.root.effectiveAppearance.bestMatch(from:[.aqua,.darkAqua]) == .darkAqua && NSApp.appearance?.name == .darkAqua
+        }
+        require(options.map(\.state) == [.off,.on,.off] && view.themeButtons[1].state == .on,
+                "Switching to dark retains the selected accent")
+        let original = main.window.frame
+        main.window.setContentSize(main.window.minSize)
+        await delay()
+        require(view.superview?.bounds.contains(view.frame) == true && view.subviews.allSatisfy { view.bounds.contains($0.frame) },
+                "Theme controls fit the smallest window")
+        try await shot(main,"25-AccentSettings")
+        main.window.setFrame(original,display:true)
+        view.done.performClick(nil)
+        main.showSettings()
+        guard let reopened = main.dialog as? SettingsView else { fail("Missing theme controls on reopen") }
+        require(reopened.themeButtons[1].state == .on && reopened.appearanceButtons[1].state == .on,
+                "Reopened settings show the saved appearance and accent")
+        for (index,theme) in AccentTheme.allCases.enumerated().reversed() {
+            reopened.themeButtons[index].performClick(nil)
+            require(Ink.theme == theme && reopened.themeButtons.filter { $0.state == .on } == [reopened.themeButtons[index]],
+                    "Select accent " + theme.rawValue)
+        }
+        reopened.appearanceButtons[2].performClick(nil)
+        let follow = try Library.load(from:file)
+        require(NSApp.appearance == nil && main.window.appearance == nil && follow.appearance == "system" &&
+                reopened.appearanceButtons.map(\.state) == [.off,.off,.on],
+                "Follow system clears appearance overrides and persists the choice")
+        // Cover history, branch popovers and calendar controls in light mode on dark Macs too.
+        reopened.appearanceButtons[0].performClick(nil)
+        reopened.done.performClick(nil)
+    }
+
+    static func checkWeekTheme(_ main:MainWindow) async throws {
+        let model = main.model, dash = main.dash
+        func canvasBrightness() -> CGFloat {
+            let image = capture(main.window,view:dash)
+            guard let pixel = image.colorAt(x:image.pixelsWide-12,y:image.pixelsHigh/2)?.usingColorSpace(.sRGB)
+                else { fail("Cannot read the dashboard background") }
+            return pixel.brightnessComponent
+        }
+        guard let delegate = NSApp.delegate as? AssistantDelegate else { fail("Missing menu bar") }
+        let before = await recentEntries()
+        delegate.recentMenu.end()
+        let version = model.contentVersion
+        main.showSettings()
+        guard let themed = main.dialog as? SettingsView else { fail("Missing theme settings") }
+        themed.themeButtons[1].performClick(nil)
+        themed.appearanceButtons[1].performClick(nil)
+        themed.done.performClick(nil)
+        try await shot(main,"24-Theme")
+        require(canvasBrightness() < 0.3, "Custom dashboard draws a dark canvas")
+        main.showSettings()
+        guard let light = main.dialog as? SettingsView else { fail("Missing appearance settings") }
+        light.appearanceButtons[0].performClick(nil)
+        light.done.performClick(nil)
+        try await shot(main,"27-LightWeek")
+        require(canvasBrightness() > 0.9, "Custom dashboard draws a light canvas after switching")
+        require(Ink.theme == .purple && model.contentVersion == version && dash.export.isEnabled &&
+                model.allProjects && model.filteringSelf && model.period == .week && model.appearance == .light,
+                "Change appearance without reloading Git or clearing filters")
+        let after = await recentEntries()
+        delegate.recentMenu.end()
+        require(after.count == 10 && after.map(\.commit) == before.map(\.commit) &&
+                after.map(\.path) == before.map(\.path) && delegate.statusMenu.items.count == 4,
+                "Changing accent preserves the latest ten menu commits and their project order")
+        _ = await preview(main,excel:true)
+        try await shot(main,"28-LightExport")
+        main.closePopup()
+        main.showSettings()
+        guard let defaults = main.dialog as? SettingsView else { fail("Missing theme settings on reopen") }
+        defaults.themeButtons[0].performClick(nil)
+        defaults.appearanceButtons[2].performClick(nil)
+        defaults.done.performClick(nil)
+    }
+
+    // Run a second menu bar app so that losing focus is a real cross-process event.
+    static func runMenuPeer() -> Never {
+        NSApp.setActivationPolicy(.accessory)
+        let item = NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
+        item.button?.title = "QA"
+        let activating = CommandLine.arguments.contains("--activate")
+        let style:NSWindow.StyleMask = activating ? [.titled] : [.titled,.nonactivatingPanel]
+        let panel = NSPanel(contentRect:box(0,0,180,64),styleMask:style,backing:.buffered,defer:false)
+        panel.title = "QA menu"
+        panel.level = .popUpMenu
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        DispatchQueue.main.asyncAfter(deadline:.now()+8) { exit(2) }
+        Task { @MainActor in
+            // Let AppKit settle the accessory's launch before opening its panel.
+            await delay(350)
+            guard let frame = item.button?.window?.frame else { exit(3) }
+            panel.setFrameTopLeftPoint(NSPoint(x:frame.midX-90,y:frame.minY))
+            for _ in 0..<4 {
+                if activating { NSApp.activate(ignoringOtherApps:true) }
+                panel.makeKeyAndOrderFront(nil)
+                await delay(200)
+                if panel.isKeyWindow && (!activating || NSRunningApplication.current.isActive) { break }
+            }
+            guard panel.isKeyWindow else { exit(4) }
+            guard !activating || NSRunningApplication.current.isActive else { exit(6) }
+            NotificationCenter.default.addObserver(forName:NSWindow.didResignKeyNotification,
+                                                   object:panel,queue:.main) { _ in
+                DispatchQueue.main.async {
+                    panel.orderOut(nil)
+                    exit(0)
+                }
+            }
+            FileHandle.standardOutput.write(Data([1]))
+        }
+        withExtendedLifetime(item) { NSApp.run() }
+        exit(5)
+    }
+
+    static func checkStatusItem(_ main:MainWindow) async throws {
         guard let delegate = NSApp.delegate as? AssistantDelegate, let item = delegate.statusItem,
               let button = item.button else { fail("Missing menu bar item") }
         let menu = delegate.statusMenu
         require(button.image?.isTemplate == true && item.menu == nil && menu.items.map(\.title) == [
             "显示 Git Assistant", "设置…", "", "退出 Git Assistant"
         ], "Squirrel status button and secondary menu")
+        delegate.recentMenu.begin()
+        require(menu.items.contains { $0.title.contains("添加项目") && !$0.isEnabled },
+                "Empty menu offers a way to get started")
+        delegate.recentMenu.end()
         main.window.performClose(nil)
         await until("Close window while app stays available") { !main.isVisible }
-        require(main.model.readsSuspended, "Closing the client suspends Git reads")
+        require(main.model.readsSuspended && main.window == nil && main.root == nil, "Closing releases the client and suspends Git reads")
         button.performClick(nil)
-        await until("Click squirrel to reopen window") { main.isVisible && NSApp.isActive }
-        require(!main.model.readsSuspended, "Reopening the client resumes Git reads")
+        let recent = delegate.recentPanel
+        await until("Click squirrel opens only the lightweight panel") { recent.panel.isVisible && !recent.loading }
+        require(main.window == nil && main.root == nil && main.model.readsSuspended && !recent.view.export.isEnabled,
+                "A closed client stays closed and an empty panel has no export")
+        // macOS may deliver the menu-bar press without the button's NSWindow
+        // before forwarding the release to the status item's action.
+        func pressInMenuBar(outside:Bool = false) {
+            guard let host = button.window else { fail("Missing menu-bar host") }
+            let icon = host.convertToScreen(button.convert(button.bounds,to:nil))
+            let location = NSPoint(x:outside ? icon.minX - 2 : icon.midX,y:icon.midY)
+            guard let press = NSEvent.mouseEvent(with:.leftMouseDown,location:location,modifierFlags:[],
+                timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:0,context:nil,
+                eventNumber:1,clickCount:1,pressure:1) else { fail("Missing menu-bar press") }
+            NSApp.sendEvent(press)
+        }
+        pressInMenuBar()
+        require(recent.panel.isVisible, "A press on the squirrel waits for the button action")
         button.performClick(nil)
-        await until("Click squirrel again to hide client") { NSApp.isHidden }
+        require(!recent.panel.isVisible && !main.isVisible,
+                "A forwarded second click on the squirrel closes the panel without reopening it")
         button.performClick(nil)
-        await until("Click squirrel to restore hidden client") { main.isVisible && !NSApp.isHidden && NSApp.isActive }
+        pressInMenuBar(outside:true)
+        require(!recent.panel.isVisible, "Pressing just outside the squirrel still dismisses the panel")
+        for _ in 0..<2 {
+            click(button)
+            await until("A native squirrel click opens the panel") { recent.panel.isVisible }
+            click(button)
+            await until("The next native squirrel click closes the panel") { !recent.panel.isVisible }
+        }
+        button.performClick(nil)
+        recent.view.open.performClick(nil)
+        await until("Explicit Open shows the client and resumes reads") {
+            !recent.panel.isVisible && main.isVisible && NSApp.isActive && !main.model.readsSuspended
+        }
         main.window.performClose(nil)
         menu.update()
         menu.performActionForItem(at:1)
@@ -418,6 +596,76 @@ enum Verification {
         }
         main.window.cancelOperation(nil)
         require(main.dialog == nil, "Escape dismisses settings")
+        NSApp.hide(nil)
+        await until("Hide the client before opening the empty panel") { NSApp.isHidden && !NSApp.isActive }
+        await delay()
+        for activating in [false,true] {
+            let peer = Process(), ready = Pipe()
+            peer.executableURL = Bundle.main.executableURL
+            peer.arguments = activating ? ["--menu-peer","--activate"] : ["--menu-peer"]
+            peer.standardOutput = ready
+            try peer.run()
+            var bytes = ready.fileHandleForReading.bytes.makeAsyncIterator()
+            let opened = try await bytes.next()
+            guard opened == 1 else {
+                await until("Menu peer stopped during launch") { !peer.isRunning }
+                fail("Menu peer launch failed (activating \(activating), exit \(peer.terminationStatus))")
+            }
+            require(peer.isRunning && NSApp.isHidden,
+                    "Another menu bar app has its transient panel open (activating \(activating))")
+            if activating {
+                require(NSWorkspace.shared.frontmostApplication?.processIdentifier == peer.processIdentifier,
+                        "The other menu bar app owns foreground activation")
+            }
+            click(button)
+            await until("The empty panel can be opened from a different app") { recent.panel.isVisible }
+            await until("Menu peer finished") { !peer.isRunning }
+            require(peer.terminationStatus == 0,
+                    "The other app dismissed its panel on focus loss (exit \(peer.terminationStatus))")
+            // The peer may exit before AppKit delivers the new key window notification.
+            await until("The recent panel takes keyboard focus from the previous menu bar panel") {
+                recent.panel.isVisible && recent.panel.isKeyWindow
+            }
+            // AppKit can report isActive while a nonactivating panel holds keyboard focus.
+            require(!NSRunningApplication.current.isActive && NSApp.isHidden && !main.isVisible && main.model.readsSuspended,
+                    "Opening an empty panel keeps the main window and application hidden")
+            pressInMenuBar()
+            button.performClick(nil)
+            require(!recent.panel.isVisible && !NSRunningApplication.current.isActive && NSApp.isHidden && !main.isVisible,
+                    "A second click dismisses the panel without activating the hidden client")
+        }
+        button.performClick(nil)
+        recent.view.open.performClick(nil)
+        await until("Open restores a hidden window") { main.isVisible && NSApp.isActive && !NSApp.isHidden }
+    }
+
+    static func recentEntries() async -> [RecentMenu.Entry] {
+        guard let delegate = NSApp.delegate as? AssistantDelegate else { fail("Missing status menu") }
+        delegate.recentMenu.begin()
+        await until("Read recent commits from the status menu") { !delegate.recentMenu.loading }
+        delegate.statusMenu.update()
+        return delegate.statusMenu.items.compactMap { $0.representedObject as? RecentMenu.Entry }
+    }
+
+    static func checkTracking(_ delegate:AssistantDelegate) {
+        guard let button = delegate.statusItem?.button else { fail("Missing squirrel") }
+        let deadline = Date().addingTimeInterval(6)
+        var count = 0
+        let timer = Timer(timeInterval:0.05,repeats:true) { timer in
+            MainActor.assumeIsolated {
+                let menu = delegate.statusMenu
+                guard !delegate.recentMenu.loading || Date() >= deadline else { return }
+                count = menu.items.filter { $0.representedObject is RecentMenu.Entry && $0.isEnabled }.count
+                timer.invalidate()
+                menu.cancelTracking()
+            }
+        }
+        RunLoop.main.add(timer,forMode:.common)
+        RunLoop.main.add(timer,forMode:.eventTracking)
+        delegate.recentMenu.popUp(at:button)
+        timer.invalidate()
+        require(count == 10 && delegate.statusMenu.items.count == 4,
+                "Native menu updates while tracking and clears temporary items on dismissal")
     }
 
     static func checkRange(_ main:MainWindow, _ spec:Fixture) async throws {
@@ -538,19 +786,46 @@ enum Verification {
         require(picker.rows.filter { !$0.isHidden }.count == 1, "Search filters the project checklist")
         picker.search.replace("")
         require(picker.rows[1].state == .on && picker.rows[2].state == .on, "Search preserves project checks")
-        guard let button = (NSApp.delegate as? AssistantDelegate)?.statusItem?.button else { fail("Missing squirrel") }
-        // Clicking the squirrel from another app brings this window forward first.
-        if !NSApp.isActive { button.performClick(nil) }
+        guard let delegate = NSApp.delegate as? AssistantDelegate, let button = delegate.statusItem?.button else { fail("Missing squirrel") }
+        if !NSApp.isActive { delegate.statusMenu.performActionForItem(at:0) }
         await until("Project picker is in front before hiding") {
             NSApp.isActive && main.isVisible && !NSApp.isHidden && main.dialog === picker
         }
-        button.performClick(nil)
+        NSApp.hide(nil)
         await until("Hide the client with a dialog open") { NSApp.isHidden && !NSApp.isActive }
         await delay()
         model.refresh(all:true,force:true)
         require(model.readsSuspended && !model.isReading && !model.rangeLoading,
                 "A hidden client suspends reads even when a refresh arrives")
         button.performClick(nil)
+        await until("Hidden client can still show the independent menu panel") {
+            delegate.recentPanel.panel.isVisible && !delegate.recentPanel.loading
+        }
+        require(!NSRunningApplication.current.isActive && NSApp.isHidden && !main.isVisible && model.readsSuspended && main.dialog === picker,
+                "Menu never activates the hidden client or clears pending dialog choices")
+        let panel = delegate.recentPanel
+        panel.view.projects.performClick(nil)
+        guard let chooser = panel.picker else { fail("Missing menu project search") }
+        await delay()
+        require(chooser.search.input.currentEditor() != nil && !main.isVisible,
+                "Search can receive text without showing the client")
+        chooser.search.replace("merchant")
+        require(chooser.rows.filter { !$0.isHidden }.count == 1 && chooser.search.input.nextKeyView === chooser.all,
+                "Search and keyboard navigation work inside the menu panel")
+        chooser.dismiss.performClick(nil)
+        panel.view.export.performClick(nil)
+        await until("Show the real menu export dialog") { panel.panel.attachedSheet is NSSavePanel }
+        guard let sheet = panel.panel.attachedSheet as? NSSavePanel else { fail("Missing menu export sheet") }
+        require(panel.saving && !panel.view.export.isEnabled && !panel.view.author.isEnabled &&
+                !main.isVisible && sheet.nameFieldStringValue.contains("10条"),
+                "Only the recent panel presents a save sheet and freezes the ten visible rows")
+        sheet.cancel(nil)
+        await until("Cancel the menu save dialog and restore the filters") {
+            !panel.saving && panel.panel.attachedSheet == nil && panel.view.export.isEnabled && panel.view.author.isEnabled
+        }
+        require(!main.isVisible && main.dialog === picker && panel.panel.isVisible && main.pendingExports == 0,
+                "Cancel keeps the client hidden and preserves pending main-window checks")
+        panel.view.open.performClick(nil)
         await until("Restore the client with its open dialog") { main.isVisible && NSApp.isActive && !NSApp.isHidden }
         require(!model.readsSuspended, "Showing the client enables range queries again")
         require(main.dialog === picker && picker.rows.map(\.state) == [.off,.on,.on,.off,.off],
@@ -565,6 +840,11 @@ enum Verification {
             model.statsInterval == interval && dash.timeline.visibleRows[0]?.record == model.rangeRecords.first
         }
         try await shot(main,"19-SelectedProjects")
+        let recent = await recentEntries()
+        require(Set(recent.map(\.path)) == Set(included.map(\.path)) &&
+                recent.map(\.commit.date) == recent.map(\.commit.date).sorted(by:>),
+                "Recent commits merge only checked repositories in reverse chronological order")
+        (NSApp.delegate as? AssistantDelegate)?.recentMenu.end()
         var groupedCopy = ""
         let originalCopy = model.clipboard.copyToClipboard
         model.clipboard.copyToClipboard = { groupedCopy = $0; return true }
@@ -680,6 +960,15 @@ enum Verification {
                 model.skippedProjects.count == 1 && dash.charts.summary?.total == model.rangeRecords.count,
                 "All projects chart, groups and list agree")
         try await shot(main,"16-AllProjects")
+        guard let delegate = NSApp.delegate as? AssistantDelegate else { fail("Missing menu bar") }
+        delegate.recentMenu.begin()
+        delegate.recentMenu.end()
+        let combined = await recentEntries()
+        require(combined.count == 10 && combined.map(\.commit.date) == combined.map(\.commit.date).sorted(by:>) &&
+                !combined.contains { $0.commit.email == "kai@example.test" } &&
+                delegate.statusMenu.items.contains { $0.title == "已跳过 1 个项目" },
+                "After a quick reopen, limit the entire menu to ten and explain projects missing an email")
+        delegate.recentMenu.end()
         require(dash.timeline.expandedProjects.count == 1, "Expand only the first project initially")
         dash.timeline.projectButtons.first?.performClick(nil)
         require(dash.timeline.expandedProjects.isEmpty, "Collapse project commits")
@@ -698,6 +987,7 @@ enum Verification {
             dash.charts.summary?.total == model.rangeRecords.count
         }
         try await shot(main,"16b-Week")
+        try await checkWeekTheme(main)
         dash.picker.custom.performClick(nil)
         await delay(340)
         guard let picker = main.dialog as? RangePicker else { fail("All projects range picker") }
@@ -793,7 +1083,7 @@ enum Verification {
         }
 
         let model = main.model
-        let dash = main.dash
+        var dash: Dashboard { main.dash }
         model.select(folder.path)
         model.showStatistics(false)
         await until("Open clean repository for commit refresh") {
@@ -843,6 +1133,23 @@ enum Verification {
             model.rangeRecords.count == 4 && model.rangeRecords.contains { $0.oid == updated } &&
             dash.export.isEnabled && dash.refresh.isEnabled
         }
+        main.window.performClose(nil)
+        await until("Suspend window before an external commit") { model.readsSuspended }
+        try commit("窗口关闭后的新提交")
+        let items = await recentEntries()
+        require(items.first?.commit.subject == "窗口关闭后的新提交" && model.readsSuspended && !main.isVisible,
+                "Menu reads fresh HEAD without waking the closed client")
+        guard let delegate = NSApp.delegate as? AssistantDelegate,
+              let index = delegate.statusMenu.items.firstIndex(where: { $0.representedObject is RecentMenu.Entry })
+        else { fail("No recent commit while closed") }
+        var copied = ""
+        let originalCopy = model.clipboard.copyToClipboard
+        model.clipboard.copyToClipboard = { copied = $0; return true }
+        delegate.statusMenu.performActionForItem(at:index)
+        delegate.recentMenu.end()
+        await until("Copy from the menu without a main window") { copied.contains("窗口关闭后的新提交") }
+        model.clipboard.copyToClipboard = originalCopy
+        require(main.window == nil && main.root == nil && model.readsSuspended, "Menu copy keeps the client closed")
     }
 
     static func exercise(_ main:MainWindow) async throws {
@@ -853,7 +1160,50 @@ enum Verification {
         require(urls.count == 5 && urls.allSatisfy { $0.path.hasPrefix(root.path+"/") &&
             FileManager.default.fileExists(atPath:$0.appendingPathComponent(".git/HEAD").path) }, "Isolated repositories")
         let model = main.model
-        let dash = main.dash
+        var dash: Dashboard { main.dash }
+        let panelCheck = ProcessInfo.processInfo.environment["GA_PANEL_ONLY"]
+        if panelCheck == "1" || panelCheck == "rows" {
+            guard let delegate = NSApp.delegate as? AssistantDelegate,
+                  let button = delegate.statusItem?.button else { fail("Missing status item") }
+            let menu = delegate.recentPanel
+            await delay(550)
+            await until("Status item is on screen") { button.window?.screen != nil }
+            button.performClick(nil)
+            checkPanelPosition(menu, under:button)
+            menu.close()
+            main.importFolders(urls)
+            await until("Load projects for menu layout") { model.snapshot != nil && !model.blocksActions }
+            button.performClick(nil)
+            await until("Load recent rows") { !menu.loading && menu.snapshot.entries.count == 10 }
+            checkPanelPosition(menu, under:button)
+            if panelCheck == "rows" {
+                var copied = ""
+                model.clipboard.copyToClipboard = { text in copied = text; return true }
+                for mine in [true,false] {
+                    if !mine { menu.view.author.performClick(nil) }
+                    await until("Load ten rows for " + (mine ? "my commits" : "all authors")) {
+                        !menu.loading && menu.snapshot.mineOnly == mine && menu.view.rows.count == 10
+                    }
+                    let image = capture(menu.panel,view:menu.view)
+                    let name = mine ? "RecentMine" : "RecentAll"
+                    try image.representation(using:.png,properties:[:])?.write(to:root.appendingPathComponent("Preview/\(name).png"))
+                    let first = menu.snapshot.entries[0].commit
+                    copied = ""
+                    menu.view.rows[0].performClick(nil)
+                    await until("Click the first row to copy its ID and message") {
+                        copied.hasPrefix(first.oid + "\n" + first.subject)
+                    }
+                }
+                menu.close()
+                return
+            }
+            menu.view.projects.performClick(nil)
+            require(menu.picker != nil,"Show project picker")
+            checkPanelPosition(menu, under:button)
+            menu.close()
+            try await checkPanelShortcut(main,menu,button)
+            return
+        }
         var routed = [(URL, URL)]()
         main.apps.launch = { folder,app,done in routed.append((folder,app)); done(nil) }
         var copied = ""
@@ -861,8 +1211,12 @@ enum Verification {
         await delay(550)
         require(model.path == nil && !dash.start.isHidden && main.isVisible,"First launch")
         try await shot(main,"00-Welcome")
-        await checkStatusItem(main)
-        try await checkSettings(main)
+        let themeOnly = ProcessInfo.processInfo.environment["GA_THEME_ONLY"] == "1"
+        if !themeOnly {
+            try await checkStatusItem(main)
+            try await checkSettings(main)
+        }
+        try await checkTheme(main)
         require(routed.isEmpty,"Settings never open a project or an external app")
         if ProcessInfo.processInfo.environment["GA_SETTINGS_ONLY"] == "1" { return }
         main.importFolders(urls + [urls[0].appendingPathComponent("src")])
@@ -873,6 +1227,29 @@ enum Verification {
         require(model.rows[expectedPaths[0]]?.count == 3 && model.rows[expectedPaths[2]]?.count == 2 &&
                 model.rows[expectedPaths[4]]?.count == 0, "Uncommitted counts")
         require(model.history.count == 80 && model.hasMore && model.filteringSelf,"First history page")
+        if themeOnly {
+            main.sidebar.allProjects.performClick(nil)
+            await until("Load projects for the theme preview") { model.allProjects && dash.export.isEnabled }
+            dash.picker.segments[1].performClick(nil)
+            await until("Load week for the theme preview") { model.period == .week && dash.export.isEnabled }
+            try await shot(main,"16b-Week")
+            try await checkWeekTheme(main)
+            return
+        }
+        guard let delegate = NSApp.delegate as? AssistantDelegate else { fail("Missing menu bar") }
+        try await checkRecentPanel(main,delegate)
+        checkTracking(delegate)
+        let recent = await recentEntries()
+        require(recent.map(\.commit) == Array(model.history.prefix(10)),
+                "Menu shows the newest ten commits matching the selected author")
+        guard let firstRecent = delegate.statusMenu.items.firstIndex(where:{ $0.representedObject is RecentMenu.Entry })
+        else { fail("Missing menu row") }
+        delegate.statusMenu.performActionForItem(at:firstRecent)
+        delegate.recentMenu.end()
+        await until("Click a recent commit to copy its complete ID and message") {
+            copied == model.history[0].oid + "\nfeat: 新增第三方订单号查询\n\n第一行说明\n第二行说明"
+        }
+        copied = ""
         let totals = model.activity!.overview(on:Date(),dates:model.dates).map(\.total)
         require(totals == spec.overview,"Overview \(totals)")
         try await shot(main,"01-Dashboard")
@@ -888,6 +1265,9 @@ enum Verification {
         }
         require(try Repository.open(urls[0]).status().branch == "develop","Preview left HEAD on develop")
         try await shot(main,"07-Preview")
+        let previewEntries = await recentEntries()
+        require(previewEntries.first?.commit == model.history.first,"Recent menu respects a preview without switching branches")
+        delegate.recentMenu.end()
         let previewVersion = model.contentVersion
         click(dash.refresh)
         await until("Keep the preview branch when refreshing") {
@@ -1123,6 +1503,212 @@ enum Verification {
             model.projectSubset == nil && model.projectGroups.count == 4 && dash.export.isEnabled
         }
         try await checkCommitRefresh(main,folder:urls[1])
+    }
+}
+#endif
+
+#if GA_VERIFY
+extension Verification {
+    static func checkPanelPosition(_ menu:RecentPanel, under button:NSStatusBarButton) {
+        guard let host = button.window, let screen = host.screen else { fail("Missing menu-bar screen") }
+        let edge = floor(min(host.frame.minY,screen.visibleFrame.maxY))
+        let gap = edge - menu.panel.frame.maxY
+        require(menu.panel.isVisible && gap == 6, "Menu panel gap is 6 pt (measured \(gap) pt)")
+    }
+
+    static func checkPanelShortcut(_ main:MainWindow, _ menu:RecentPanel, _ button:NSStatusBarButton) async throws {
+        main.showSettings()
+        guard let view = main.dialog as? SettingsView else { fail("Missing settings") }
+        let buttons = view.subviews.compactMap { $0 as? ActionButton }
+        guard let key = buttons.first(where:{ $0.identifier?.rawValue == "修改菜单栏面板快捷键" }),
+              let reset = buttons.first(where:{ $0.identifier?.rawValue == "恢复默认" }) else {
+            fail("Missing editable menu panel shortcut")
+        }
+        require(key.title == "⌃⌥G","Panel shortcut defaults to Control-Option-G")
+        let defaultAvailable = main.shortcuts.panelWarning == nil
+        require(view.keyViews.first(where:{ ($0.identifier?.rawValue ?? "").hasPrefix("修改") }) === key,
+                "Tab visits the global key before the local shortcuts")
+        let legacyFile = root.appendingPathComponent("legacy-shortcuts.json")
+        let legacyFlags: NSEvent.ModifierFlags = [.control,.option]
+        let legacyJSON = #"{"find":{"key":"g","modifierBits":\#(legacyFlags.rawValue)}}"#
+        try Data(legacyJSON.utf8).write(to:legacyFile)
+        let legacy = readShortcuts(legacyFile)
+        legacy.registerPanel {}
+        require(legacy[.find] == "⌃⌥G" && legacy.panelWarning?.contains("find") == true,
+                "Keep a pre-existing local binding when it conflicts with the new global default")
+        try await shot(main,"PanelShortcut")
+        func warning(_ text:String) -> Bool {
+            view.subviews.contains { ($0 as? NSTextField)?.stringValue.contains(text) == true &&
+                ($0 as? NSTextField)?.textColor == Ink.pink }
+        }
+        key.performClick(nil)
+        sendKey(main,"f",code:3,flags:.command)
+        require(warning("搜索项目"),"Global key cannot replace a local menu command")
+        sendKey(main,"K",code:40,flags:[.control,.option,.shift])
+        let file = root.appendingPathComponent("shortcuts.json")
+        func savedKey() -> String? {
+            readShortcuts(file).overrides["panel"]?.label
+        }
+        require(key.title == "⌃⌥⇧K" && savedKey() == key.title,"New global key survives reload")
+        var reserved: EventHotKeyRef?
+        let modifiers = UInt32(controlKey | optionKey | shiftKey)
+        let other = EventHotKeyID(signature:0x51415453,id:2)
+        var probe: EventHotKeyRef?
+        let result = RegisterEventHotKey(UInt32(kVK_ANSI_K),modifiers,other,GetApplicationEventTarget(),
+                                         OptionBits(kEventHotKeyExclusive),&probe)
+        if let probe { UnregisterEventHotKey(probe) }
+        require(result == eventHotKeyExistsErr, "macOS reserves the newly recorded physical key")
+        guard RegisterEventHotKey(UInt32(kVK_ANSI_J),modifiers,other,GetApplicationEventTarget(),
+                                  OptionBits(kEventHotKeyExclusive),&reserved) == noErr, let reserved else {
+            fail("Cannot reserve test shortcut")
+        }
+        defer { UnregisterEventHotKey(reserved) }
+        key.performClick(nil)
+        sendKey(main,"J",code:38,flags:[.control,.option,.shift])
+        require(warning("占用") && savedKey() == "⌃⌥⇧K","Occupied global key leaves the saved shortcut intact")
+        sendKey(main,"\u{1b}",code:53,flags:[])
+        reset.performClick(nil)
+        if defaultAvailable {
+            require(key.title == "⌃⌥G" && savedKey() == nil,"Restore default panel shortcut")
+            reset.performClick(nil)
+            require(key.title == "⌃⌥⇧K" && savedKey() == key.title,"Undo restores custom panel key")
+        } else {
+            // A running installation can already own the default combination.
+            require(warning("占用") && savedKey() == "⌃⌥⇧K","Keep the working key when reset is unavailable")
+        }
+
+        // Send only to this QA process, never synthesize keystrokes into other applications.
+        func hotKey(_ kind:Int) {
+            var event: EventRef?
+            var id = EventHotKeyID(signature:0x47415354,id:1)
+            guard CreateEvent(nil,OSType(kEventClassKeyboard),UInt32(kind),GetCurrentEventTime(),0,&event) == noErr,
+                  let event else { fail("Cannot create hot key event") }
+            defer { ReleaseEvent(event) }
+            guard SetEventParameter(event,EventParamName(kEventParamDirectObject),EventParamType(typeEventHotKeyID),
+                                    MemoryLayout<EventHotKeyID>.size,&id) == noErr,
+                  SendEventToEventTarget(event,GetApplicationEventTarget()) == noErr else { fail("Unhandled panel key") }
+        }
+        key.performClick(nil)
+        hotKey(kEventHotKeyPressed)
+        hotKey(kEventHotKeyReleased)
+        await delay()
+        require(!menu.panel.isVisible && key.title == "⌃⌥⇧K","Recording the current global key keeps settings open")
+        view.done.performClick(nil)
+        main.window.performClose(nil)
+        await until("Hide main window") { !main.isVisible }
+        hotKey(kEventHotKeyPressed)
+        hotKey(kEventHotKeyPressed)
+        await until("One global key press opens the panel despite auto-repeat") {
+            menu.panel.isVisible && !menu.loading && menu.snapshot.entries.count == 10
+        }
+        checkPanelPosition(menu,under:button)
+        require(!main.isVisible && main.model.readsSuspended,"Shortcut leaves the main window hidden")
+        hotKey(kEventHotKeyReleased)
+        hotKey(kEventHotKeyPressed)
+        hotKey(kEventHotKeyReleased)
+        await until("Pressing the global key again closes the panel") { !menu.panel.isVisible }
+    }
+
+    static func checkRecentPanel(_ main:MainWindow, _ delegate:AssistantDelegate) async throws {
+        guard let button = delegate.statusItem?.button else { fail("Missing status item") }
+        let menu = delegate.recentPanel, view = menu.view, model = main.model
+        let prior = (model.path, model.history, model.projectSubset, model.filteringSelf)
+        func picture(_ name:String) async throws {
+            await delay()
+            checkPanelPosition(menu, under:button)
+            let image = capture(menu.panel,view:view)
+            let quarter = image.pixelsWide / 4
+            let flatTop = [quarter, 2*quarter, 3*quarter].allSatisfy {
+                (image.colorAt(x:$0,y:3)?.alphaComponent ?? 0) > 0.95
+            }
+            require(flatTop, "Recent panel has a flat top edge without a pointer or blank strip")
+            try image.representation(using:.png,properties:[:])?.write(to:root.appendingPathComponent("Preview/\(name).png"))
+            print("VIEW", name, image.pixelsWide,image.pixelsHigh)
+        }
+        let oldDestination = menu.exportDestination
+        let oldCopy = model.clipboard.copyToClipboard
+        defer {
+            menu.exportDestination = oldDestination
+            model.clipboard.copyToClipboard = oldCopy
+        }
+        button.performClick(nil)
+        await until("Left click merges at most ten commits across all projects") {
+            menu.panel.isVisible && !menu.loading && menu.snapshot.entries.count == 10 && view.export.isEnabled
+        }
+        let entries = menu.snapshot.entries
+        require(main.isVisible && entries.map(\.commit.date) == entries.map(\.commit.date).sorted(by:>) &&
+                menu.snapshot.skipped.count == 1 && menu.snapshot.mineOnly, "Menu is independent and skips a missing email")
+        try await picture("26-Recent")
+        let file = root.appendingPathComponent("recent-ten.xlsx")
+        menu.exportDestination = { name in
+            require(name.contains("10条") && name.hasSuffix(".xlsx"),"Menu export uses the visible row count")
+            return file
+        }
+        view.export.performClick(nil)
+        await until("Save recent ten from the panel") { !menu.saving && FileManager.default.fileExists(atPath:file.path) }
+        view.projects.performClick(nil)
+        guard let picker = menu.picker else { fail("Missing menu project picker") }
+        picker.all.performClick(nil)
+        require(!picker.confirm.isEnabled, "Cannot apply an empty menu selection")
+        picker.rows[0].performClick(nil)
+        picker.rows[1].performClick(nil)
+        picker.rows[2].performClick(nil)
+        try await picture("27-RecentPicker")
+        picker.search.replace("merchant")
+        require(picker.rows.filter { !$0.isHidden }.count == 1,"Menu supports project search")
+        picker.rows[0].performClick(nil)
+        picker.confirm.performClick(nil)
+        let selected = Array(model.library.paths[1...2])
+        await until("Filter before limiting and retain checks outside the search") {
+            menu.picker == nil && !menu.loading && menu.snapshot.entries.count == 2 &&
+            Set(menu.snapshot.entries.map(\.path)) == Set(selected)
+        }
+        var copied = ""
+        model.clipboard.copyToClipboard = { copied = $0; return true }
+        view.rows[0].performClick(nil)
+        await until("Copy an unabridged commit ID and message directly in the panel") {
+            copied.hasPrefix(menu.snapshot.entries[0].commit.oid + "\nfeat: 新增列表页\n\n项目 ")
+        }
+        let two = root.appendingPathComponent("recent-two.xlsx")
+        menu.exportDestination = { name in
+            require(name.contains("2条"),"Fewer than ten commits use the actual count")
+            return two
+        }
+        view.export.performClick(nil)
+        await until("Save filtered recent rows only") { !menu.saving && FileManager.default.fileExists(atPath:two.path) }
+        view.author.performClick(nil)
+        await until("Switch the menu to all authors independently") { !menu.loading && !menu.snapshot.mineOnly }
+        click(button)
+        await until("Clicking the squirrel dismisses a populated panel") { !menu.panel.isVisible && !menu.loading }
+        require(menu.snapshot.entries.isEmpty && menu.snapshot.skipped.isEmpty && view.rows.isEmpty,
+                "Closing the menu releases commits and rows")
+        click(button)
+        await until("Reopen restores the independent project and author selection") {
+            menu.panel.isVisible && !menu.loading && menu.snapshot.entries.count == 2 &&
+            !menu.snapshot.mineOnly && model.library.recentPaths == selected
+        }
+        try await picture("28-RecentFiltered")
+        view.projects.performClick(nil)
+        guard let pending = menu.picker else { fail("Missing project choices after reopening the panel") }
+        pending.all.performClick(nil)
+        pending.dismiss.performClick(nil)
+        require(menu.panel.isVisible && menu.picker == nil && model.library.recentPaths == selected,
+                "Cancel preserves menu checks and leaves the panel open")
+        view.refresh.performClick(nil)
+        require(menu.loading && !view.export.isEnabled,"Menu cannot export stale results during refresh")
+        await until("Manual menu refresh finishes") { !menu.loading }
+        require(menu.panel.isVisible, "The menu stays open while the refresh completes")
+        require(menu.snapshot.entries.count == 2 && Set(menu.snapshot.entries.map(\.path)) == Set(selected) &&
+                view.export.isEnabled, "Manual menu refresh restores just the matching rows")
+        require(model.path == prior.0 && model.history == prior.1 && model.projectSubset == prior.2 &&
+                model.filteringSelf == prior.3 && main.pendingExports == 0, "Menu changes leave window state and exports alone")
+        view.projects.performClick(nil)
+        menu.picker?.all.performClick(nil)
+        menu.picker?.confirm.performClick(nil)
+        await until("Menu select all restores automatic project inclusion") { !menu.loading && model.library.recentPaths == nil }
+        view.author.performClick(nil)
+        menu.panel.cancelOperation(nil)
+        require(!menu.panel.isVisible && !menu.loading,"Escape dismisses panel and cancels outstanding reads")
     }
 }
 #endif

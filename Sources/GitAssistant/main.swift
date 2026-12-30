@@ -257,6 +257,9 @@ final class AssistantDelegate: NSObject, NSApplicationDelegate, NSMenuItemValida
 
 MainActor.assumeIsolated {
     let app = NSApplication.shared
+    #if GA_VERIFY
+    if CommandLine.arguments.contains("--menu-peer") { Verification.runMenuPeer() }
+    #endif
     let delegate = AssistantDelegate()
     app.delegate = delegate
     app.setActivationPolicy(.regular)

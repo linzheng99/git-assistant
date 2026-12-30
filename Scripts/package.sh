@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 name="Git Assistant"
 bundle="app.gitassistant.local"
 configuration=release
+build="$PWD/.build"
 out="$PWD/dist"
 extra=()
 case "${1:-}" in
@@ -12,21 +13,24 @@ case "${1:-}" in
     name="Git Assistant QA"
     bundle="app.gitassistant.local.verify"
     configuration=debug
-    out="$PWD/.build/Verification"
+    if [[ "${GA_VERIFY_PERFORMANCE:-0}" == 1 ]]; then configuration=release; fi
+    build="${GA_VERIFY_BUILD:-$build}"
+    out="$build/Verification"
+    extra+=(--scratch-path "$build")
     extra+=(-Xswiftc -DGA_VERIFY)
     ;;
   "") ;;
   *) echo "Usage: Scripts/package.sh [--verify-ui]" >&2; exit 2 ;;
 esac
-mkdir -p "$out" .build/{clang-cache,swift-cache,package-cache,config,security}
-export CLANG_MODULE_CACHE_PATH="$PWD/.build/clang-cache"
-export SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/swift-cache"
-options=(-c "$configuration" --cache-path .build/package-cache --config-path .build/config --security-path .build/security)
+mkdir -p "$out" "$build"/{clang-cache,swift-cache,package-cache,config,security}
+export CLANG_MODULE_CACHE_PATH="$build/clang-cache"
+export SWIFTPM_MODULECACHE_OVERRIDE="$build/swift-cache"
+options=(-c "$configuration" --cache-path "$build/package-cache" --config-path "$build/config" --security-path "$build/security")
 if [[ "${GA_LOCAL_SANDBOX:-0}" == 1 ]]; then options+=(--disable-sandbox); fi
-if [[ "$configuration" == debug ]]; then options+=("${extra[@]}"); fi
+if [[ "${1:-}" == --verify-ui ]]; then options+=("${extra[@]}"); fi
 swift build "${options[@]}" --product GitAssistant
 bin=$(swift build "${options[@]}" --show-bin-path)
-temp=$(mktemp -d "$PWD/.build/Package.XXXXXXXX")
+temp=$(mktemp -d "$build/Package.XXXXXXXX")
 trap 'rm -rf "$temp"' EXIT
 app="$temp/$name.app"
 contents="$app/Contents"
@@ -38,7 +42,7 @@ if [[ "$configuration" == release ]]; then
 fi
 # The largest in-window logo is 70 pt. Keep the full artwork for the Dock icon below.
 /usr/bin/sips --resampleHeightWidthMax 256 Resources/Squirrel.png --out "$resources/Squirrel.png" >/dev/null
-icon="$PWD/.build/Squirrel.icns"
+icon="$build/Squirrel.icns"
 if [[ ! -s "$icon" || Resources/Squirrel.png -nt "$icon" || Scripts/Icon.swift -nt "$icon" ]]; then
   swift -module-cache-path "$CLANG_MODULE_CACHE_PATH" Scripts/Icon.swift Resources/Squirrel.png "$temp/Squirrel.iconset"
   /usr/bin/iconutil -c icns "$temp/Squirrel.iconset" -o "$icon"
