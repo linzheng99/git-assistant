@@ -243,14 +243,20 @@ final class SettingsView: DialogContent {
         reset.handler = { [weak self] in self?.resetShortcuts() }
         addSubview(reset)
         let column = shortcuts.width/2
-        let rows = (items.count+1)/2
-        for (index,item) in items.enumerated() {
-            let x = shortcuts.minX + CGFloat(index/rows)*column
-            let y = shortcuts.minY + 8 + CGFloat(index%rows)*27
+        let rows = (items.filter { $0.appCommand != .panel }.count+1)/2
+        var localIndex = 0
+        for item in items {
+            let global = item.appCommand == .panel
+            let x = global ? shortcuts.minX : shortcuts.minX + CGFloat(localIndex/rows)*column
+            let y = shortcuts.minY + (global ? 4 : 32 + CGFloat(localIndex%rows)*24)
+            if !global { localIndex += 1 }
             let name = item.title.trimmingCharacters(in:CharacterSet(charactersIn:"…"))
-            label(name,box(x+16,y+6,column-128,20),Fonts.ui(13),Ink.body)
+            label(name,box(x+16,y+2,global ? 90 : column-128,20),Fonts.ui(13),Ink.body)
+            if global {
+                label("全局，在其他应用中也可使用",box(x+101,y+3,260,20),Fonts.ui(12),Ink.muted)
+            }
             let cap = ActionButton("修改\(name)快捷键")
-            cap.frame = box(x+column-16,y+3,0,24)
+            cap.frame = box((global ? shortcuts.maxX : x+column)-16,y,0,21)
             cap.showHover = false
             cap.hoverRadius = 6
             cap.handler = { [weak self] in self?.record(item) }
@@ -289,6 +295,7 @@ final class SettingsView: DialogContent {
         }
         hint.textColor = Ink.muted
         if recording != nil { hint.stringValue = "按下新的组合键，按 Esc 取消。" }
+        else if let warning = bindings.panelWarning { hint.textColor = Ink.pink; hint.stringValue = warning }
         else if beforeReset != nil { hint.stringValue = "已恢复全部默认快捷键，关闭设置前可以撤销。" }
         else { hint.stringValue = "点击快捷键进行修改，修改后自动保存。" }
     }
@@ -311,15 +318,26 @@ final class SettingsView: DialogContent {
             if event.keyCode == 53 { self.stopRecording(); return nil }
             if !event.isARepeat {
                 self.hint.textColor = Ink.pink
-                if let shortcut = Shortcut(event) {
-                    if let warning = self.bindings.assign(shortcut,to:item) { self.hint.stringValue = warning }
-                    else { self.beforeReset = nil; self.stopRecording() }
+                if let shortcut = Shortcut(event,global:item.appCommand == .panel) {
+                    self.assign(shortcut,to:item)
                 } else {
                     self.hint.stringValue = "请组合 ⌘、⌥ 或 ⌃ 和字母、数字或标点键。"
                 }
             }
             return nil
         }
+    }
+    private func assign(_ shortcut:Shortcut, to item:NSMenuItem) {
+        if let warning = bindings.assign(shortcut,to:item) {
+            hint.textColor = Ink.pink
+            hint.stringValue = warning
+        } else { beforeReset = nil; stopRecording() }
+    }
+    // Registered keys arrive as hot-key events instead of local keyDown events.
+    func capturePanelShortcut() -> Bool {
+        guard let recording, let key = bindings.panelShortcut else { return false }
+        assign(key,to:recording)
+        return true
     }
     func stopRecording() {
         guard let monitor else { return }
@@ -367,6 +385,7 @@ final class SettingsView: DialogContent {
             Draw.line(general.minX+16,y,general.maxX-16,y,color:Self.separator)
         }
         group(shortcuts)
-        Draw.line(shortcuts.midX,shortcuts.minY+14,shortcuts.midX,shortcuts.maxY-14,color:Self.separator)
+        Draw.line(shortcuts.minX+16,shortcuts.minY+29,shortcuts.maxX-16,shortcuts.minY+29,color:Self.separator)
+        Draw.line(shortcuts.midX,shortcuts.minY+36,shortcuts.midX,shortcuts.maxY-8,color:Self.separator)
     }
 }

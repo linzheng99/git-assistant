@@ -1,6 +1,8 @@
 import AppKit
+import Carbon.HIToolbox
 
 enum AppCommand: String, CaseIterable {
+    case panel
     case add, find, previous, next, branches, refresh
     case history, stats, terminal, editor, settings, quit
     case showWindow
@@ -14,6 +16,8 @@ struct Shortcut: Equatable, Codable {
     let key: String
     private let modifierBits: UInt
     private let shiftedSymbol: String?
+    // Only global shortcuts need the physical key code. Older files omit it.
+    let keyCode: UInt16?
     var modifiers: NSEvent.ModifierFlags { .init(rawValue:modifierBits) }
     private static let allowed: NSEvent.ModifierFlags = [.command,.control,.option,.shift]
     private static let symbols: [(NSEvent.ModifierFlags,String)] = [
@@ -26,11 +30,13 @@ struct Shortcut: Equatable, Codable {
     }
     @MainActor init(_ item:NSMenuItem) {
         key = item.keyEquivalent.lowercased()
+        keyCode = item.appCommand == .panel ? UInt16(kVK_ANSI_G) : nil
         shiftedSymbol = nil
         modifierBits = item.keyEquivalentModifierMask.union(key == item.keyEquivalent ? [] : .shift).rawValue
     }
-    init?(_ event:NSEvent) {
+    init?(_ event:NSEvent, global:Bool = false) {
         modifierBits = event.modifierFlags.intersection(Self.allowed).rawValue
+        keyCode = global ? event.keyCode : nil
         let text = event.characters(byApplyingModifiers:[]) ?? event.charactersIgnoringModifiers ?? ""
         key = text.lowercased()
         // Let the active keyboard layout supply symbols such as ':' for Shift + ';'.
@@ -71,6 +77,10 @@ final class Shortcuts {
     private let defaults: [String:Shortcut]
     private(set) var overrides: [String:Shortcut] = [:]
     var onChange: () -> Void = {}
+    private let panelID = AppCommand.panel.rawValue
+    private var panelAction: (() -> Void)?
+    private var registration: PanelHotKey?
+    private(set) var panelWarning: String?
 
     init(menu:NSMenu, status:NSMenu, file:URL) {
         self.file = file
@@ -94,14 +104,34 @@ final class Shortcuts {
         (overrides[command.rawValue] ?? defaults[command.rawValue])?.label ?? ""
     }
 
+    var panelShortcut: Shortcut? { overrides[panelID] ?? defaults[panelID] }
+
+    func registerPanel(_ toggle:@escaping () -> Void) {
+        guard let key = panelShortcut, let item = items.first(where:{ $0.appCommand == .panel }) else { return }
+        panelAction = toggle
+        panelWarning = validate(overrides,editing:item)
+        if panelWarning == nil {
+            registration = PanelHotKey(key,toggle:toggle)
+            if registration == nil { panelWarning = unavailable(key) }
+        }
+        if panelWarning != nil { item.keyEquivalent = "" }
+    }
+
+    private func unavailable(_ shortcut:Shortcut) -> String {
+        "菜单栏面板快捷键 \(shortcut.label) 可能已被占用，请换一个组合。"
+    }
+
     // Check the entire proposed mapping so previously freed keys can be reused after a restart.
     private func validate(_ proposed:[String:Shortcut], editing:NSMenuItem? = nil) -> String? {
         // Test the edited command first so the error always names the existing owner.
-        for item in (editing.map { [$0] } ?? items) {
+        // Older profiles may already use the new panel default. Preserve their local bindings
+        // and report the conflict on the global key when registering it.
+        let checked = editing == nil && proposed[panelID] == nil ? items.filter { $0.appCommand != .panel } : items
+        for item in (editing.map { [$0] } ?? checked) {
             guard let id = item.appCommand?.rawValue, let shortcut = proposed[id] ?? defaults[id] else { continue }
             if !shortcut.isValid { return "请使用有效的组合键。" }
             if shortcut.isReserved { return "\(shortcut.label) 是系统快捷键，请换一个组合。" }
-            let owner = items.first { other in
+            let owner = checked.first { other in
                 guard let otherID = other.appCommand?.rawValue, otherID != id else { return false }
                 return (proposed[otherID] ?? defaults[otherID])?.conflicts(with:shortcut) == true
             } ?? otherItems.first { Shortcut($0).conflicts(with:shortcut) }
@@ -114,6 +144,7 @@ final class Shortcuts {
         overrides = proposed
         for target in items + status.items {
             guard let id = target.appCommand?.rawValue, let shortcut = proposed[id] ?? defaults[id] else { continue }
+            if id == panelID && panelWarning != nil { target.keyEquivalent = ""; continue }
             target.keyEquivalent = shortcut.keyEquivalent
             target.keyEquivalentModifierMask = shortcut.modifiers
         }
@@ -129,12 +160,25 @@ final class Shortcuts {
     }
 
     func save(_ proposed:[String:Shortcut]) -> String? {
-        if proposed == overrides { return nil }
+        if proposed == overrides && panelWarning == nil { return nil }
         if let message = validate(proposed) { return message }
+        // Keep the working registration alive until both registration and persistence succeed.
+        var next = registration
+        if let action = panelAction, let key = proposed[panelID] ?? defaults[panelID],
+           let item = items.first(where:{ $0.appCommand == .panel }),
+           key != panelShortcut || registration == nil {
+            let conflict = validate(proposed,editing:item)
+            next = conflict == nil ? PanelHotKey(key,toggle:action) : nil
+            if next == nil && (key != panelShortcut || proposed == overrides) {
+                return conflict ?? unavailable(key)
+            }
+        }
         do {
             try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
             try JSONEncoder().encode(proposed).write(to:file,options:.atomic)
         } catch { return "无法保存快捷键，请检查配置目录的写入权限。" }
+        registration = next
+        if next != nil { panelWarning = nil }
         apply(proposed)
         return nil
     }

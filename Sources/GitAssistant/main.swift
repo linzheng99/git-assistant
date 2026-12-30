@@ -28,6 +28,7 @@ final class AssistantDelegate: NSObject, NSApplicationDelegate, NSMenuItemValida
         #endif
         let shortcuts = makeMenus(file:file.deletingLastPathComponent().appendingPathComponent("shortcuts.json"))
         main = MainWindow(file:file,shortcuts:shortcuts,loginItem:loginItem)
+        shortcuts.registerPanel { [weak self] in self?.togglePanel() }
         main.show()
         NSApp.activate(ignoringOtherApps:true)
         let center = NotificationCenter.default
@@ -127,6 +128,9 @@ final class AssistantDelegate: NSObject, NSApplicationDelegate, NSMenuItemValida
         view.addItem(.separator())
         command(view,"上一个项目","[",.previous)
         command(view,"下一个项目","]",.next)
+        view.addItem(.separator())
+        command(view,"菜单栏面板","g",.panel)
+        view.items.last?.keyEquivalentModifierMask = [.control,.option]
         let window = group("窗口")
         command(window,"显示 Git Assistant","",.showWindow)
         window.addItem(withTitle:"最小化",action:#selector(NSWindow.performMiniaturize(_:)),keyEquivalent:"m")
@@ -156,6 +160,12 @@ final class AssistantDelegate: NSObject, NSApplicationDelegate, NSMenuItemValida
             recentMenu.popUp(at:button)
             return
         }
+        recentPanel.toggle(at:button)
+    }
+
+    private func togglePanel() {
+        guard let button = statusItem?.button, panel?.saving != true else { return }
+        if let settings = main.dialog as? SettingsView, settings.capturePanelShortcut() { return }
         recentPanel.toggle(at:button)
     }
 
@@ -209,6 +219,7 @@ final class AssistantDelegate: NSObject, NSApplicationDelegate, NSMenuItemValida
     func validateMenuItem(_ item:NSMenuItem) -> Bool {
         guard let main, let command = item.appCommand else { return false }
         if command == .showWindow { return true }
+        if command == .panel { return panel?.saving != true }
         guard !main.model.blocksActions else { return false }
         if command == .quit { return true }
         guard main.dialog == nil, main.window?.attachedSheet == nil else { return false }
@@ -222,8 +233,9 @@ final class AssistantDelegate: NSObject, NSApplicationDelegate, NSMenuItemValida
     }
     @objc private func performCommand(_ sender:NSMenuItem) {
         guard validateMenuItem(sender), let command = sender.appCommand else { return }
-        if command != .branches && command != .showWindow { main.closePopup() }
+        if command != .branches && command != .showWindow && command != .panel { main.closePopup() }
         switch command {
+        case .panel: togglePanel()
         case .showWindow: showWindow()
         case .quit: NSApp.terminate(nil)
         case .settings:
