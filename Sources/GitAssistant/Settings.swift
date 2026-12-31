@@ -69,13 +69,12 @@ final class SettingsView: DialogContent {
     override var acceptsFirstResponder: Bool { true }
     override var canBecomeKeyView: Bool { false }
     override var keyViews: [NSView] {
-        [self,toggle,manage] + appButtons + appearanceButtons + themeButtons + [reset] + keyButtons + [done]
+        [self,toggle,manage] + appButtons + appearanceButtons + themeButtons + [reset] + keyButtons + [closeButton]
     }
     let toggle = NSSwitch()
     let manage = ActionButton("管理登录项")
-    let done = ActionButton("完成")
+    let closeButton = ActionButton("关闭设置")
     let detail = NSTextField(labelWithString:"")
-    var close: () -> Void = {}
     var chooseApplication: (AppKind,URL?) -> Void = { _,_ in }
     var chooseAppearance: (AppAppearance) -> Void = { _ in }
     var chooseTheme: (AccentTheme) -> Void = { _ in }
@@ -101,13 +100,18 @@ final class SettingsView: DialogContent {
         self.bindings = bindings
         self.apps = apps
         self.report = report
-        super.init(frame:box(0,0,620,608))
+        super.init(frame:box(0,0,620,596))
         setAccessibilityLabel("Git Assistant 设置")
         let info = Bundle.main.infoDictionary
         let version = info?["CFBundleShortVersionString"] as? String
         let build = info?["CFBundleVersion"] as? String
         let caption = version.map { "版本 \($0)" + (build.map { " (\($0))" } ?? "") } ?? "开发版"
         heading("Git Assistant 设置",subtitle:caption,withLogo:true)
+        closeButton.frame = box(general.maxX-30,17,30,30)
+        closeButton.symbol("xmark.circle.fill",size:20,color:Ink.muted)
+        closeButton.hoverRadius = 15
+        closeButton.toolTip = "关闭设置  Esc"
+        addSubview(closeButton)
         manage.configure("管理登录项",icon:"arrow.up.right.square",size:12,color:Ink.accent)
         manage.frame = box(general.maxX-179,general.minY+11,104,31)
         manage.handler = loginItem.openSettings
@@ -123,12 +127,11 @@ final class SettingsView: DialogContent {
         addApplications()
         addAppearances(appearance)
         addThemes()
-        hint.frame = box(25,bounds.height-45,456,20)
+        hint.frame = box(shortcuts.minX,shortcuts.maxY+9,shortcuts.width,20)
         hint.font = Fonts.ui(12)
         addSubview(hint)
         addShortcuts(bindings.items)
         updateKeys()
-        footer(done,"完成") { [weak self] in self?.close() }
         refresh()
     }
     required init?(coder:NSCoder) { fatalError() }
@@ -297,7 +300,7 @@ final class SettingsView: DialogContent {
         if recording != nil { hint.stringValue = "按下新的组合键，按 Esc 取消。" }
         else if let warning = bindings.panelWarning { hint.textColor = Ink.pink; hint.stringValue = warning }
         else if beforeReset != nil { hint.stringValue = "已恢复全部默认快捷键，关闭设置前可以撤销。" }
-        else { hint.stringValue = "点击快捷键进行修改，修改后自动保存。" }
+        else { hint.stringValue = "点击快捷键即可修改。设置会自动保存并立即生效。" }
     }
     private func record(_ item:NSMenuItem) {
         let cancel = recording === item

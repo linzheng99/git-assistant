@@ -400,7 +400,7 @@ final class MainWindow: NSObject, NSWindowDelegate, NSPopoverDelegate {
             if let url { self?.model.chooseApplication(url,for:kind) }
             else { self?.chooseApp(kind,fromSettings:true) }
         }
-        view.close = { [weak self] in self?.closePopup() }
+        view.closeButton.handler = { [weak self] in self?.closePopup() }
         presentDialog(view)
     }
     func branches() {

@@ -143,9 +143,9 @@ enum Verification {
         NSApp.sendEvent(event)
     }
 
-    static func click(_ view:NSView) {
+    static func click(_ view:NSView, at location:NSPoint? = nil) {
         guard let window = view.window else { fail("Cannot click a detached control") }
-        let point = view.convert(NSPoint(x:view.bounds.midX,y:view.bounds.midY),to:nil)
+        let point = view.convert(location ?? NSPoint(x:view.bounds.midX,y:view.bounds.midY),to:nil)
         func event(_ type:NSEvent.EventType) -> NSEvent {
             guard let event = NSEvent.mouseEvent(with:type,location:point,modifierFlags:[],
                                                  timestamp:ProcessInfo.processInfo.systemUptime,
@@ -194,14 +194,17 @@ enum Verification {
                  "提交记录","提交统计","在终端打开","在编辑器打开","设置","退出 Git Assistant",
                  "⌘O","⌘F","⌘B","⌘R","⌘[","⌘]","⌘1","⌘2","⌘T","⌘E","⌘,","⌘Q"].allSatisfy(labels.contains),
                 "Settings lists the twelve main menu shortcuts")
-        require(!view.canBecomeKeyView && view.done.nextKeyView === view && view.nextKeyView === view.toggle &&
+        require(!view.subviews.contains { $0.identifier?.rawValue == "完成" } &&
+                view.closeButton.accessibilityLabel() == "关闭设置" && view.closeButton.keyEquivalent.isEmpty,
+                "Settings have a close control without a default confirmation action")
+        require(!view.canBecomeKeyView && view.closeButton.nextKeyView === view && view.nextKeyView === view.toggle &&
                 view.toggle.nextKeyView === view.manage && view.toggle.focusRingType != .none,
                 "Settings keeps the keyboard focus indicator and control order")
         if view.toggle.canBecomeKeyView {
             sendKey(main,"\t",code:48,flags:[])
             require(main.window.firstResponder === view.toggle, "Tab reaches the login switch")
             sendKey(main,"\u{19}",code:48,flags:.shift)
-            require(main.window.firstResponder === view.done, "Shift-Tab wraps to the last settings control")
+            require(main.window.firstResponder === view.closeButton, "Shift-Tab wraps to the last settings control")
             sendKey(main,"\t",code:48,flags:[])
             require(main.window.firstResponder === view.toggle, "Tab wraps directly back to the login switch")
             main.window.makeFirstResponder(view)
@@ -269,8 +272,8 @@ enum Verification {
         sendKey(main,"q",code:12,flags:[.option,.command])
         require(quit.title == "⌥⌘Q" && Shortcut(appQuit).label == "⌥⌘Q" && Shortcut(statusQuit).label == "⌥⌘Q",
                 "Update the application and squirrel quit shortcuts together")
-        view.done.performClick(nil)
-        require(main.dialog == nil, "Done closes settings")
+        sendKey(main,"\u{1b}",code:53,flags:[])
+        require(main.dialog == nil && main.isVisible, "Escape dismisses settings without closing the workspace")
         main.window.makeFirstResponder(nil)
         sendKey(main,"f",code:3,flags:.command)
         require(main.sidebar.search.input.currentEditor() == nil,"Old shortcut no longer triggers search")
@@ -293,7 +296,9 @@ enum Verification {
         sendKey(main,":",code:41,flags:[.command,.shift])
         require(punctuation.title == "⇧⌘;" && search.keyEquivalent == ":" &&
                 readShortcuts(shortcutFile)[.find] == "⇧⌘;","Keep shifted punctuation when recording and reloading")
-        changed.done.performClick(nil)
+        await delay()
+        click(changed.closeButton)
+        await until("Click the settings close button to return to the workspace") { main.dialog == nil && main.isVisible }
         main.window.makeFirstResponder(nil)
         sendKey(main,":",code:41,flags:[.command,.shift])
         require(main.sidebar.search.input.currentEditor() != nil,"Shifted punctuation triggers the new command")
@@ -306,7 +311,7 @@ enum Verification {
             key.performClick(nil)
             sendKey(main,"k",code:40,flags:flags)
             require(key.title == expected,"Record \(expected) without Command")
-            dialog.done.performClick(nil)
+            dialog.closeButton.performClick(nil)
             main.window.makeFirstResponder(nil)
             sendKey(main,"k",code:40,flags:flags)
             require(main.sidebar.search.input.currentEditor() != nil,"Use \(expected) without Command")
@@ -319,7 +324,7 @@ enum Verification {
         reset.performClick(nil)
         require(readShortcuts(shortcutFile).overrides.isEmpty && Shortcut(appQuit).label == "⌘Q" &&
                 Shortcut(statusQuit).label == "⌘Q","Restore defaults permanently")
-        changed.done.performClick(nil)
+        changed.closeButton.performClick(nil)
         sendKey(main,",",code:43,flags:.command)
         guard let view = main.dialog as? SettingsView else { fail("Restored settings shortcut failed") }
         view.toggle.performClick(nil)
@@ -362,8 +367,9 @@ enum Verification {
         require(panel.prompt == "选择","The settings application picker only saves the preference")
         panel.cancel(nil)
         await until("Cancel the picker without dismissing settings") { main.window.attachedSheet == nil && main.dialog === view }
-        view.done.performClick(nil)
-        await delay()
+        guard let overlay = view.superview else { fail("Missing settings overlay") }
+        click(overlay,at:NSPoint(x:view.frame.minX-10,y:view.frame.midY))
+        await until("Click outside settings to return to the workspace") { main.dialog == nil && main.isVisible }
         main.sidebar.settings.performClick(nil)
         await delay(360)
         guard let reopened = main.dialog as? SettingsView else {
@@ -437,7 +443,7 @@ enum Verification {
                 "Theme controls fit the smallest window")
         try await shot(main,"25-AccentSettings")
         main.window.setFrame(original,display:true)
-        view.done.performClick(nil)
+        view.closeButton.performClick(nil)
         main.showSettings()
         guard let reopened = main.dialog as? SettingsView else { fail("Missing theme controls on reopen") }
         require(reopened.themeButtons[1].state == .on && reopened.appearanceButtons[1].state == .on,
@@ -454,7 +460,7 @@ enum Verification {
                 "Follow system clears appearance overrides and persists the choice")
         // Cover history, branch popovers and calendar controls in light mode on dark Macs too.
         reopened.appearanceButtons[0].performClick(nil)
-        reopened.done.performClick(nil)
+        reopened.closeButton.performClick(nil)
     }
 
     static func checkWeekTheme(_ main:MainWindow) async throws {
@@ -473,13 +479,13 @@ enum Verification {
         guard let themed = main.dialog as? SettingsView else { fail("Missing theme settings") }
         themed.themeButtons[1].performClick(nil)
         themed.appearanceButtons[1].performClick(nil)
-        themed.done.performClick(nil)
+        themed.closeButton.performClick(nil)
         try await shot(main,"24-Theme")
         require(canvasBrightness() < 0.3, "Custom dashboard draws a dark canvas")
         main.showSettings()
         guard let light = main.dialog as? SettingsView else { fail("Missing appearance settings") }
         light.appearanceButtons[0].performClick(nil)
-        light.done.performClick(nil)
+        light.closeButton.performClick(nil)
         try await shot(main,"27-LightWeek")
         require(canvasBrightness() > 0.9, "Custom dashboard draws a light canvas after switching")
         require(Ink.theme == .purple && model.contentVersion == version && dash.export.isEnabled &&
@@ -497,7 +503,7 @@ enum Verification {
         guard let defaults = main.dialog as? SettingsView else { fail("Missing theme settings on reopen") }
         defaults.themeButtons[0].performClick(nil)
         defaults.appearanceButtons[2].performClick(nil)
-        defaults.done.performClick(nil)
+        defaults.closeButton.performClick(nil)
     }
 
     // Run a second menu bar app so that losing focus is a real cross-process event.
@@ -1327,7 +1333,7 @@ enum Verification {
             require(terminalKey.title == "⇧⌘T" && dash.terminal.toolTip?.contains("⇧⌘T") == true &&
                     dash.terminal.toolTip?.contains("iTerm2") == true && routed.count == count+3,
                     "Remap the terminal key without launching it or changing the chosen app")
-            settings.done.performClick(nil)
+            settings.closeButton.performClick(nil)
             sendKey(main,"t",code:17,flags:.command)
             require(routed.count == count+3,"The old terminal shortcut is released")
             sendKey(main,"T",code:17,flags:[.command,.shift])
@@ -1593,7 +1599,7 @@ extension Verification {
         hotKey(kEventHotKeyReleased)
         await delay()
         require(!menu.panel.isVisible && key.title == "⌃⌥⇧K","Recording the current global key keeps settings open")
-        view.done.performClick(nil)
+        view.closeButton.performClick(nil)
         main.window.performClose(nil)
         await until("Hide main window") { !main.isVisible }
         hotKey(kEventHotKeyPressed)
