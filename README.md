@@ -2,8 +2,8 @@
   <img src="Docs/Preview/Logo.png" width="128" height="128" alt="Git Assistant 松鼠图标">
   <h1>Git Assistant</h1>
   <p>在 Mac 菜单栏查看最近提交，在主窗口管理多个 Git 仓库、预览分支、导出周报。</p>
-  <p><strong><a href="https://github.com/linzheng99/git-assistant/releases/download/v1.8.5/Git-Assistant-1.8.5-arm64.dmg">↓ 直接下载 Git Assistant 1.8.5（DMG）</a></strong></p>
-  <p>Apple 芯片 · macOS 13 及以上 · <a href="https://github.com/linzheng99/git-assistant/releases/tag/v1.8.5">更新说明与 SHA-256 校验值</a> · <a href="Docs/Guide.md">使用指南</a></p>
+  <p><strong><a href="https://github.com/linzheng99/git-assistant/releases/download/v1.8.6/Git-Assistant-1.8.6-arm64.dmg">↓ 直接下载 Git Assistant 1.8.6（DMG）</a></strong></p>
+  <p>Apple 芯片 · macOS 13 及以上 · <a href="https://github.com/linzheng99/git-assistant/releases/tag/v1.8.6">更新说明与 SHA-256 校验值</a> · <a href="Docs/Guide.md">使用指南</a></p>
 </div>
 
 <p align="center">
